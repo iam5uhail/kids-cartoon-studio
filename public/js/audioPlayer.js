@@ -17,6 +17,8 @@ class AudioPlayerEngine {
     this.bufferCache = new Map();
     this.captureDest = null;
     this._captureWired = false;
+    this.keepAliveSource = null;
+    this.keepAliveGain = null;
   }
 
   ensureContext() {
@@ -42,6 +44,20 @@ class AudioPlayerEngine {
     if (this.captureDest && !this._captureWired) {
       this.musicGain.connect(this.captureDest);
       this.voiceGain.connect(this.captureDest);
+      // Feed continuous silent PCM frames so MediaRecorder audio timestamps stay locked to canvas video frames
+      try {
+        const silentBuf = this.ctx.createBuffer(1, this.ctx.sampleRate, this.ctx.sampleRate);
+        const kaSrc = this.ctx.createBufferSource();
+        kaSrc.buffer = silentBuf;
+        kaSrc.loop = true;
+        const kaGain = this.ctx.createGain();
+        kaGain.gain.value = 0;
+        kaSrc.connect(kaGain);
+        kaGain.connect(this.captureDest);
+        kaSrc.start();
+        this.keepAliveSource = kaSrc;
+        this.keepAliveGain = kaGain;
+      } catch (_) {}
       this._captureWired = true;
     }
     return this.captureDest ? this.captureDest.stream : null;

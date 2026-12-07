@@ -1156,28 +1156,36 @@
     audio.stopMusic();
   }
 
-  async function playRange(startIdx, endIdx) {
+  async function playRange(startIdx, endIdx, opts = {}) {
     stopPlayback();
     await audio.ensureContext();
     stopRequested = false;
     isPlaying = true;
     isSceneAnimating = false;
     const subset = project.scenes.slice(startIdx, endIdx + 1);
-    setProgress(true, 'Generating voices & preloading images...', 10);
 
-    try {
-      const allUrls = [project.watermark?.logoUrl];
-      subset.forEach((s) => allUrls.push(s.imageUrl));
-      await Promise.all([prepPlaybackAudio(subset), renderer.preloadUrls(allUrls)]);
-    } catch (err) {
-      isPlaying = false;
-      isSceneAnimating = false;
-      setProgress(false);
-      toast(err.message, 5000);
-      return;
+    if (!opts.skipPrep) {
+      setProgress(true, 'Generating voices & preloading images...', 10);
+      try {
+        const allUrls = [project.watermark?.logoUrl];
+        subset.forEach((s) => allUrls.push(s.imageUrl));
+        await Promise.all([prepPlaybackAudio(subset), renderer.preloadUrls(allUrls)]);
+      } catch (err) {
+        isPlaying = false;
+        isSceneAnimating = false;
+        setProgress(false);
+        toast(err.message, 5000);
+        return;
+      }
     }
 
     if (stopRequested) { setProgress(false); return; }
+
+    if (typeof opts.onBeforePlay === 'function') {
+      await opts.onBeforePlay();
+      if (stopRequested) { setProgress(false); return; }
+    }
+
     const defaultMood = project.musicMood || 'happy-playful';
     audio.startMusic(subset[0]?.bgSound || defaultMood);
 
@@ -1248,6 +1256,16 @@
       subset.forEach((s) => allUrls.push(s.imageUrl));
       await Promise.all([prepPlaybackAudio(subset), renderer.preloadUrls(allUrls)]);
 
+      // Reset Scene start state and pre-warm silent audio capture stream BEFORE MediaRecorder starts
+      const firstSc = project.scenes[startIdx];
+      if (firstSc) {
+        lastSubImgUrl = firstSc.imageUrl || '';
+        prevUrl = null;
+        fadeProgress = 1;
+        renderer.resetClipAtStart(firstSc.imageUrl);
+        selectScene(startIdx);
+      }
+
       const vStream = canvas.captureStream ? canvas.captureStream(24) : null;
       if (!vStream) throw new Error('Browser canvas recording is not supported in this browser.');
       const aStream = audio.getCaptureStream();
@@ -1270,9 +1288,17 @@
         recorder.onstop = () => resolve();
       });
 
-      recorder.start(250);
-      await playRange(startIdx, endIdx);
+      await playRange(startIdx, endIdx, {
+        skipPrep: true,
+        onBeforePlay: async () => {
+          // Give the silent audio keepalive track a brief moment to emit initial frames before recording
+          await new Promise((r) => setTimeout(r, 60));
+          recorder.start(250);
+        }
+      });
+
       if (recorder.state !== 'inactive') {
+        await new Promise((r) => setTimeout(r, 250));
         recorder.stop();
         await donePromise;
       }
