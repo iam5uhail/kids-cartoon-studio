@@ -1,0 +1,492 @@
+class StoryPreviewRenderer {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.width = 1280;
+    this.height = 720;
+    this.imageCache = new Map();
+  }
+
+  setRatio(ratio) {
+    if (ratio === '9:16') { this.width = 720; this.height = 1280; }
+    else if (ratio === '1:1') { this.width = 1080; this.height = 1080; }
+    else { this.width = 1280; this.height = 720; }
+    this.canvas.width = this.width;
+    this.canvas.height = this.height;
+  }
+
+  isVideoUrl(url) {
+    return /\.(mp4|webm|mov|m4v)(\?|$)/i.test(String(url || ''));
+  }
+
+  getImage(url) {
+    if (!url) return null;
+    if (!this.imageCache.has(url)) {
+      if (this.isVideoUrl(url)) {
+        const vid = document.createElement('video');
+        vid.crossOrigin = 'anonymous';
+        vid.muted = true;
+        vid.loop = false;
+        vid.playsInline = true;
+        vid.preload = 'auto';
+        vid.src = url;
+        this.imageCache.set(url, vid);
+      } else {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.src = url;
+        this.imageCache.set(url, img);
+      }
+    }
+    return this.imageCache.get(url);
+  }
+
+  getMediaDuration(url) {
+    const media = this.getImage(url);
+    if (media && typeof HTMLVideoElement !== 'undefined' && media instanceof HTMLVideoElement) {
+      return Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0;
+    }
+    return 0;
+  }
+
+  resetClipAtStart(url) {
+    const media = this.getImage(url);
+    if (media && typeof HTMLVideoElement !== 'undefined' && media instanceof HTMLVideoElement) {
+      try {
+        media.pause();
+        media.currentTime = 0;
+      } catch (_) {}
+    }
+  }
+
+  preloadUrls(urls = []) {
+    return Promise.all(
+      urls.filter(Boolean).map((u) => new Promise((res) => {
+        const media = this.getImage(u);
+        if (!media) return res();
+        if (this.isVideoUrl(u)) {
+          if (media.readyState >= 2) return res();
+          const done = () => {
+            media.removeEventListener('loadeddata', done);
+            media.removeEventListener('error', done);
+            res();
+          };
+          media.addEventListener('loadeddata', done);
+          media.addEventListener('error', done);
+          setTimeout(done, 3000);
+          return;
+        }
+        if (media.complete && media.naturalWidth > 0) return res();
+        media.onload = res;
+        media.onerror = res;
+      }))
+    );
+  }
+
+  syncVideoPlayback(activeUrl, prevUrl, isAnimating, targetSceneSec = 0, clipDurHint = 0) {
+    for (const [url, media] of this.imageCache.entries()) {
+      if (!(media instanceof HTMLVideoElement)) continue;
+      if (url === activeUrl) {
+        if (isAnimating) {
+          const natDur = (Number.isFinite(media.duration) && media.duration > 0.2) ? media.duration : (Number(clipDurHint) || 0);
+          const rate = (natDur > 0.2 && targetSceneSec > natDur)
+            ? Math.max(0.25, Math.min(1.0, natDur / targetSceneSec))
+            : 1.0;
+          if (Math.abs(media.playbackRate - rate) > 0.01) {
+            media.playbackRate = rate;
+          }
+          if (!media.ended && media.paused) {
+            media.play().catch(() => {});
+          }
+        } else {
+          if (!media.paused) media.pause();
+          if (media.readyState >= 1 && media.currentTime > 0.05) {
+            try { media.currentTime = 0; } catch (_) {}
+          }
+        }
+      } else if (isAnimating && url === prevUrl) {
+        if (!media.ended && media.paused) {
+          media.play().catch(() => {});
+        }
+      } else {
+        if (!media.paused) media.pause();
+      }
+    }
+  }
+
+  roundRect(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.lineTo(x + w - rr, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+    ctx.lineTo(x + w, y + h - rr);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+    ctx.lineTo(x + rr, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+    ctx.lineTo(x, y + rr);
+    ctx.quadraticCurveTo(x, y, x + rr, y);
+    ctx.closePath();
+  }
+
+  computeCamera(anim, prog, W, H, zoomMode = 'normal') {
+    const t = Math.max(0, Math.min(1, prog));
+    const ease = t * t * (3 - 2 * t);
+    const zm = zoomMode === 'close' ? 1.06 : 1.0;
+
+    if (anim === 'static') return { scale: zm, panX: 0, panY: 0, rot: 0 };
+    if (anim === 'zoom-in') return { scale: (1.0 + 0.08 * ease) * zm, panX: 0, panY: -H * 0.008 * ease, rot: 0 };
+    if (anim === 'zoom-out') return { scale: (1.09 - 0.09 * ease) * zm, panX: 0, panY: 0, rot: 0 };
+    if (anim === 'pan-right') return { scale: 1.05 * zm, panX: (0.5 - ease) * W * 0.045, panY: 0, rot: 0 };
+    if (anim === 'pan-left') return { scale: 1.05 * zm, panX: (ease - 0.5) * W * 0.045, panY: 0, rot: 0 };
+    if (anim === 'tilt-up') return { scale: 1.05 * zm, panX: 0, panY: (ease - 0.5) * H * 0.045, rot: 0 };
+    if (anim === 'tilt-down') return { scale: 1.05 * zm, panX: 0, panY: (0.5 - ease) * H * 0.045, rot: 0 };
+    if (anim === 'handheld-walk') {
+      return {
+        scale: (1.03 + 0.03 * ease) * zm,
+        panX: Math.sin(t * Math.PI * 4) * W * 0.014,
+        panY: Math.abs(Math.sin(t * Math.PI * 8)) * -H * 0.011,
+        rot: Math.sin(t * Math.PI * 4) * 0.008
+      };
+    }
+    if (anim === 'heartbeat-pulse') {
+      const pulse = Math.pow(Math.max(0, Math.sin(t * Math.PI * 6)), 2);
+      return {
+        scale: (1.01 + pulse * 0.04) * zm,
+        panX: Math.sin(t * Math.PI * 3) * W * 0.009,
+        panY: 0,
+        rot: 0
+      };
+    }
+    if (anim === 'dramatic-tilt') {
+      return {
+        scale: (1.04 + 0.03 * ease) * zm,
+        panX: (0.5 - ease) * W * 0.028,
+        panY: -ease * H * 0.011,
+        rot: (ease - 0.5) * 0.032
+      };
+    }
+    if (anim === 'float') {
+      return {
+        scale: (1.025 + 0.02 * Math.sin(t * Math.PI * 2)) * zm,
+        panX: Math.cos(t * Math.PI * 2) * W * 0.012,
+        panY: Math.sin(t * Math.PI * 2) * H * 0.012,
+        rot: Math.sin(t * Math.PI * 2) * 0.005
+      };
+    }
+    // ken-burns: starts subtle, eases smoothly to full 1.00 edge-to-edge frame
+    return {
+      scale: (1.06 - 0.06 * ease) * zm,
+      panX: (0.5 - ease) * W * 0.028,
+      panY: (0.5 - ease) * H * 0.016,
+      rot: (ease - 0.5) * 0.010
+    };
+  }
+
+  drawImageLayer(media, anim, prog, alpha = 1, offsetX = 0, extraScale = 1, zoomMode = 'normal') {
+    if (!media || alpha <= 0.004) return false;
+    const isVid = typeof HTMLVideoElement !== 'undefined' && media instanceof HTMLVideoElement;
+    const natW = isVid ? media.videoWidth : media.naturalWidth;
+    const natH = isVid ? media.videoHeight : media.naturalHeight;
+    if (isVid ? (media.readyState < 2 || !natW) : (!media.complete || !natW)) return false;
+    const ctx = this.ctx;
+    const W = this.width;
+    const H = this.height;
+    const cam = this.computeCamera(anim, prog, W, H, zoomMode);
+    const imgRatio = natW / natH;
+    const cRatio = W / H;
+    const totalScale = Math.max(1.0, cam.scale) * extraScale;
+
+    let drawW, drawH;
+    if (imgRatio > cRatio) {
+      drawH = H * totalScale;
+      drawW = drawH * imgRatio;
+    } else {
+      drawW = W * totalScale;
+      drawH = drawW / imgRatio;
+    }
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+    ctx.translate(W / 2 + cam.panX + offsetX, H / 2 + cam.panY);
+    if (cam.rot) ctx.rotate(cam.rot);
+    ctx.drawImage(media, -drawW / 2, -drawH / 2, drawW, drawH);
+    ctx.restore();
+    return true;
+  }
+
+  drawSceneEffect(effect, t, W, H) {
+    if (!effect || effect === 'none') return;
+    const ctx = this.ctx;
+    ctx.save();
+    const sH = H / 720;
+
+    if (effect === 'sunbeams') {
+      const glow = ctx.createRadialGradient(W * 0.18, H * 0.12, 10, W * 0.18, H * 0.12, Math.max(W, H) * 0.72);
+      glow.addColorStop(0, 'rgba(254, 240, 138, 0.28)');
+      glow.addColorStop(0.5, 'rgba(253, 224, 71, 0.08)');
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, W, H);
+      for (let i = 0; i < 24; i++) {
+        const px = ((i * 137.5 + t * (16 + (i % 5) * 6)) % (W + 60)) - 30;
+        const py = H - (((i * 97 + t * (22 + (i % 4) * 8)) % (H + 40)) - 20);
+        const alpha = 0.25 + 0.5 * Math.abs(Math.sin(t * 2.2 + i));
+        const r = (2.5 + (i % 3) * 1.4) * sH;
+        ctx.fillStyle = `rgba(254, 240, 138, ${alpha.toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (effect === 'petals') {
+      const colors = ['#fbcfe8', '#fda4af', '#fde68a', '#bbf7d0'];
+      for (let i = 0; i < 22; i++) {
+        const speedY = 42 + (i % 5) * 14;
+        const py = ((i * 63 + t * speedY) % (H + 50)) - 25;
+        const px = ((i * 119 + Math.sin(t * 1.6 + i) * 48) % (W + 40) + W + 40) % (W + 40) - 20;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(t * 1.8 + i);
+        ctx.fillStyle = colors[i % colors.length];
+        ctx.globalAlpha = 0.8;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 7 * sH, 3.8 * sH, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    } else if (effect === 'rain') {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.52)';
+      ctx.lineWidth = Math.max(1.2, 1.5 * sH);
+      ctx.beginPath();
+      for (let i = 0; i < 55; i++) {
+        const rx = ((i * 73 + t * 180) % (W + 80)) - 40;
+        const ry = ((i * 131 + t * 620) % (H + 80)) - 40;
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx - 9 * sH, ry + 26 * sH);
+      }
+      ctx.stroke();
+    } else if (effect === 'sparkles') {
+      for (let i = 0; i < 24; i++) {
+        const px = ((i * 193) % (W - 80)) + 40;
+        const py = ((i * 107) % (H - 100)) + 40;
+        const tw = Math.pow(Math.max(0, Math.sin(t * 3.2 + i * 0.9)), 3);
+        if (tw < 0.08) continue;
+        const sz = (4 + (i % 3) * 3.5) * tw * sH;
+        ctx.strokeStyle = `rgba(254, 240, 138, ${Math.min(1, tw * 1.1).toFixed(2)})`;
+        ctx.lineWidth = 2 * sH;
+        ctx.beginPath();
+        ctx.moveTo(px - sz, py); ctx.lineTo(px + sz, py);
+        ctx.moveTo(px, py - sz); ctx.lineTo(px, py + sz);
+        ctx.stroke();
+      }
+    } else if (effect === 'cinema-vignette') {
+      const vig = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.30, W / 2, H / 2, Math.max(W, H) * 0.72);
+      vig.addColorStop(0, 'rgba(0,0,0,0)');
+      vig.addColorStop(1, 'rgba(2,6,23,0.58)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    ctx.restore();
+  }
+
+  drawWatermark(wm) {
+    const text = (wm?.text || '').trim();
+    const logoImg = wm?.logoUrl ? this.getImage(wm.logoUrl) : null;
+    const hasLogo = Boolean(logoImg && logoImg.complete && logoImg.naturalWidth);
+    if (!text && !hasLogo) return;
+
+    const ctx = this.ctx;
+    const W = this.width;
+    const H = this.height;
+    const sH = H / 720;
+    const pad = 16 * sH;
+    const opacity = Math.max(0.15, Math.min(1, Number(wm?.opacity ?? 0.85)));
+    const logoBaseMap = { sm: 44, md: 64, lg: 92, xl: 126 };
+    const fontBaseMap = { sm: 14, md: 18, lg: 23, xl: 28 };
+    const szKey = wm?.size || 'lg';
+    const fontPx = Math.round((fontBaseMap[szKey] || 23) * sH);
+    const logoH = hasLogo ? (logoBaseMap[szKey] || 92) * sH : 0;
+    const logoW = hasLogo ? Math.min(logoH * 2.4, logoH * (logoImg.naturalWidth / Math.max(1, logoImg.naturalHeight))) : 0;
+
+    ctx.save();
+    ctx.font = `bold ${fontPx}px "Segoe UI", sans-serif`;
+    const textW = text ? ctx.measureText(text).width : 0;
+    const boxW = (hasLogo ? logoW + (text ? 8 * sH : 0) : 0) + textW + 22 * sH;
+    const boxH = Math.max(logoH, fontPx * 1.45) + 12 * sH;
+
+    let bx = W - boxW - pad;
+    let by = pad;
+    if (wm?.position === 'top-left') { bx = pad; by = pad; }
+    else if (wm?.position === 'top-center') { bx = (W - boxW) / 2; by = pad; }
+    else if (wm?.position === 'bottom-left') { bx = pad; by = H - boxH - pad; }
+    else if (wm?.position === 'bottom-right') { bx = W - boxW - pad; by = H - boxH - pad; }
+
+    ctx.globalAlpha = opacity;
+    if (wm?.style === 'pill') {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+      this.roundRect(ctx, bx, by, boxW, boxH, boxH / 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.65)';
+      ctx.lineWidth = 1.2 * sH;
+      ctx.stroke();
+    } else if (wm?.style === 'ribbon') {
+      ctx.fillStyle = 'rgba(37, 99, 235, 0.85)';
+      this.roundRect(ctx, bx, by, boxW, boxH, 8 * sH);
+      ctx.fill();
+    }
+
+    let curX = bx + 11 * sH;
+    if (hasLogo) {
+      const ly = by + (boxH - logoH) / 2;
+      ctx.drawImage(logoImg, curX, ly, logoW, logoH);
+      curX += logoW + 8 * sH;
+    }
+
+    if (text) {
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      if (wm?.style === 'shadow') {
+        ctx.fillStyle = 'rgba(0,0,0,0.85)';
+        ctx.fillText(text, curX + 2 * sH, by + boxH / 2 + 2 * sH);
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(text, curX, by + boxH / 2);
+    }
+    ctx.restore();
+  }
+
+  wrapLines(text, maxW) {
+    const words = String(text || '').split(/\s+/).filter(Boolean);
+    const out = [];
+    let cur = '';
+    for (const w of words) {
+      const test = cur ? `${cur} ${w}` : w;
+      if (this.ctx.measureText(test).width > maxW && cur) {
+        out.push(cur);
+        cur = w;
+      } else {
+        cur = test;
+      }
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+
+  renderFrame(state) {
+    const {
+      imageUrl, anim = 'ken-burns', effect = 'none', transition = 'crossfade', zoomMode = 'normal', progress = 0,
+      prevImageUrl = null, prevAnim = 'ken-burns', prevProgress = 1.0, crossfade = 1,
+      watermark = null,
+      showTitle = false, titleText = '', isFirstScene = false, sceneTime = 0,
+      showSubtitles = true, subtitleText = '', speakerLabel = '', badgeColor = '#6366F1'
+    } = state;
+
+    const ctx = this.ctx;
+    const W = this.width;
+    const H = this.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#020617';
+    ctx.fillRect(0, 0, W, H);
+
+    const curImg = this.getImage(imageUrl);
+    let drawn = false;
+
+    if (prevImageUrl && prevImageUrl !== imageUrl && crossfade < 1) {
+      const prevImg = this.getImage(prevImageUrl);
+      const cf = Math.max(0, Math.min(1, crossfade));
+      const tEase = cf * cf * (3 - 2 * cf);
+      const pProg = Math.max(0, Math.min(1, prevProgress + (1 - prevProgress) * 0.18 * tEase));
+      if (transition === 'slide-left') {
+        const pOk = this.drawImageLayer(prevImg, prevAnim, pProg, 1, -W * tEase, 1, zoomMode);
+        const cOk = this.drawImageLayer(curImg, anim, progress, 1, W * (1 - tEase), 1, zoomMode);
+        drawn = pOk || cOk;
+      } else if (transition === 'zoom-blur') {
+        const pOk = this.drawImageLayer(prevImg, prevAnim, pProg, 1 - tEase, 0, 1 + tEase * 0.08, zoomMode);
+        const cOk = this.drawImageLayer(curImg, anim, progress, tEase, 0, 1.05 - tEase * 0.05, zoomMode);
+        drawn = pOk || cOk;
+      } else if (transition === 'dip-black') {
+        if (cf < 0.5) drawn = this.drawImageLayer(prevImg, prevAnim, pProg, 1 - cf * 2, 0, 1, zoomMode);
+        else drawn = this.drawImageLayer(curImg, anim, progress, (cf - 0.5) * 2, 0, 1, zoomMode);
+      } else {
+        const pOk = this.drawImageLayer(prevImg, prevAnim, pProg, 1, 0, 1, zoomMode);
+        const cOk = this.drawImageLayer(curImg, anim, progress, tEase, 0, 1, zoomMode);
+        drawn = pOk || cOk;
+      }
+    } else {
+      drawn = this.drawImageLayer(curImg, anim, progress, 1, 0, 1, zoomMode);
+    }
+
+    if (!drawn) {
+      ctx.save();
+      ctx.fillStyle = '#64748b';
+      ctx.font = `bold ${Math.round(W * 0.022)}px "Segoe UI", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillText('Upload an image or 3–8s video clip in Scene 1 below to preview', W / 2, H / 2);
+      ctx.restore();
+    }
+
+    this.drawSceneEffect(effect, sceneTime, W, H);
+
+    if (showTitle && titleText && isFirstScene && sceneTime < 3.2) {
+      ctx.save();
+      const bw = W * 0.72, bh = H * 0.095, bx = (W - bw) / 2, by = H * 0.08;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+      this.roundRect(ctx, bx, by, bw, bh, 16);
+      ctx.fill();
+      ctx.fillStyle = '#facc15';
+      ctx.font = `bold ${Math.round(H * 0.036)}px "Nirmala UI", "Segoe UI", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(titleText, W / 2, by + bh / 2);
+      ctx.restore();
+    }
+
+    if (showSubtitles && subtitleText && subtitleText.trim()) {
+      ctx.save();
+      const sH = H / 720;
+      const fontSize = Math.round(22 * sH);
+      ctx.font = `bold ${fontSize}px "Nirmala UI", "Segoe UI", sans-serif`;
+      const sw = W * 0.88;
+      const lines = this.wrapLines(subtitleText.trim(), sw - 40 * sH).slice(0, 3);
+      const lineH = fontSize * 1.35;
+      const sh = Math.max(76 * sH, lines.length * lineH + 28 * sH);
+      const sx = (W - sw) / 2;
+      const sy = H - sh - 20 * sH;
+
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+      this.roundRect(ctx, sx, sy, sw, sh, 16 * sH);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(99, 102, 241, 0.7)';
+      ctx.lineWidth = 2 * sH;
+      ctx.stroke();
+
+      if (speakerLabel && speakerLabel.trim()) {
+        const tagW = 160 * sH, tagH = 24 * sH;
+        ctx.fillStyle = badgeColor || '#6366F1';
+        this.roundRect(ctx, sx + 14 * sH, sy - 12 * sH, tagW, tagH, 12 * sH);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `bold ${Math.round(12 * sH)}px "Trebuchet MS", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(speakerLabel.trim().toUpperCase(), sx + 14 * sH + tagW / 2, sy);
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `bold ${fontSize}px "Nirmala UI", "Segoe UI", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const totalH = lines.length * lineH;
+      const startY = sy + (sh - totalH) / 2 + lineH / 2 + (speakerLabel ? 4 * sH : 0);
+      lines.forEach((ln, idx) => ctx.fillText(ln, W / 2, startY + idx * lineH));
+      ctx.restore();
+    }
+
+    this.drawWatermark(watermark);
+  }
+}
+
+window.StoryPreviewRenderer = StoryPreviewRenderer;

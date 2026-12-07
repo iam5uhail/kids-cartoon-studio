@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Story Video Studio — Image + Dialogue + Watermark + Animation</title>
+  <link rel="stylesheet" href="/css/studio.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">🎬</div>
+      <div>
+        <h1>Simple Story Video Studio</h1>
+        <span>Upload Image or 3–8s Clip 1 + Dialogue 1 → Scene 2 → Add Watermark, Background Voices &amp; Animations → Export Full MP4</span>
+      </div>
+    </div>
+    <button type="button" class="btn btn-danger" id="btn_reset_all">🗑 New Story (Remove Everything)</button>
+  </header>
+
+  <main class="shell">
+    <!-- Video Preview + Global Watermark & Audio Controls -->
+    <section class="card">
+      <div class="toolbar-row">
+        <input type="text" id="story_title" placeholder="Video Title (optional intro banner)..." style="flex:1;min-width:200px;" />
+        <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+          <input type="checkbox" id="show_title_banner" /> Show Title Intro
+        </label>
+        <select id="aspect_ratio" style="width:auto;">
+          <option value="16:9" selected>16:9 YouTube (1280×720)</option>
+          <option value="9:16">9:16 Shorts / Reels (720×1280)</option>
+          <option value="1:1">1:1 Square (1080×1080)</option>
+        </select>
+        <select id="zoom_mode" style="width:auto;" title="Control camera framing across all scenes">
+          <option value="normal" selected>🖼 View: Real Full Size (Edge-to-Edge)</option>
+          <option value="close">🎥 View: Gentle Cinematic Zoom</option>
+        </select>
+        <select id="music_mood" style="width:auto;" title="Background music or ambient soundscapes">
+          <option value="none">No Music / Sound (Voice Only)</option>
+          <hr />
+          <option value="birds-nature">🐦 Morning Birds &amp; Forest Breeze</option>
+          <option value="village-morning">🌄 Village Morning (Rooster &amp; Birds)</option>
+          <option value="waterfall-river">💧 Waterfall &amp; Flowing River</option>
+          <option value="rain-thunder">🌧 Gentle Rain &amp; Soft Thunder</option>
+          <option value="night-crickets">🦗 Night Crickets &amp; Quiet Owl</option>
+          <option value="jungle-animals">🌴 Jungle Woods &amp; Exotic Birds</option>
+          <hr />
+          <option value="children-playing">👧 Children Playing &amp; Park Laughter</option>
+          <option value="school-playground">🏫 School Yard &amp; Kids Chatter</option>
+          <option value="farm-animals">🐄 Village Farm &amp; Cowbell Breeze</option>
+          <option value="market-fair">🎪 Village Mela / Fair Crowd &amp; Flute</option>
+          <hr />
+          <option value="happy-playful" selected>🎵 Happy Village Tune</option>
+          <option value="adventure">🏃 Upbeat Adventure</option>
+          <option value="village-temple">🔔 Peaceful Village &amp; Temple Bells</option>
+          <option value="magic-fairy">✨ Magical Fairy Sparkles</option>
+          <option value="dramatic-mystery">⚡ Suspense / Royal Court Drama</option>
+          <option value="sad-emotional">🎻 Emotional / Sad Story Pad</option>
+          <option value="calm-bedtime">🌙 Soft Bedtime Lullaby</option>
+        </select>
+        <label class="btn" style="padding:7px 10px;font-size:11.5px;cursor:pointer;">
+          🎵 Custom MP3
+          <input type="file" id="custom_music_file" accept="audio/*" style="display:none;" />
+        </label>
+        <span style="font-size:11.5px;color:#94a3b8;">Vol: <span id="music_vol_lbl">18%</span></span>
+        <input type="range" id="music_vol" min="0" max="50" value="18" style="width:76px;" />
+        <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+          <input type="checkbox" id="show_subtitles" checked /> Subtitles
+        </label>
+      </div>
+
+      <!-- Watermark Text / Logo / Label Controls -->
+      <div class="wm-panel">
+        <span style="font-size:12px;font-weight:700;color:#38bdf8;">🏷 Watermark / Label:</span>
+        <input type="text" id="wm_text" placeholder="Watermark text or @ChannelName..." style="width:210px;" />
+        <label class="btn" style="padding:6px 10px;font-size:11.5px;cursor:pointer;">
+          🖼 Upload Logo
+          <input type="file" id="wm_logo_file" accept="image/*" style="display:none;" />
+        </label>
+        <img id="wm_logo_preview" alt="Logo" style="display:none;width:28px;height:28px;object-fit:contain;border-radius:5px;background:#0f172a;border:1px solid #334155;" />
+        <button type="button" class="mini-btn" id="btn_clear_wm_logo" style="display:none;color:#fca5a5;">✕ Logo</button>
+
+        <select id="wm_position" style="width:auto;padding:6px 8px;font-size:12px;">
+          <option value="top-right" selected>Top-Right</option>
+          <option value="top-left">Top-Left</option>
+          <option value="top-center">Top-Center</option>
+          <option value="bottom-right">Bottom-Right</option>
+          <option value="bottom-left">Bottom-Left</option>
+        </select>
+
+        <select id="wm_style" style="width:auto;padding:6px 8px;font-size:12px;">
+          <option value="pill" selected>Dark Pill Label</option>
+          <option value="ribbon">Blue Ribbon Label</option>
+          <option value="shadow">Clean Shadow Text</option>
+        </select>
+
+        <select id="wm_size" style="width:auto;padding:6px 8px;font-size:12px;">
+          <option value="sm">Small Logo</option>
+          <option value="md">Medium Logo</option>
+          <option value="lg" selected>Large Logo</option>
+          <option value="xl">Extra Large (XL)</option>
+        </select>
+
+        <span style="font-size:11.5px;color:#94a3b8;">Opacity: <span id="wm_opacity_lbl">85%</span></span>
+        <input type="range" id="wm_opacity" min="15" max="100" value="85" style="width:76px;" />
+      </div>
+
+      <div class="stage-wrap">
+        <canvas id="previewCanvas" width="1280" height="720"></canvas>
+      </div>
+
+      <div class="actions-bar">
+        <div class="toolbar-row">
+          <button type="button" class="btn btn-primary" id="btn_play_scene">▶ Preview Selected Scene</button>
+          <button type="button" class="btn btn-amber" id="btn_play_all">▶ Play Full Combined Video</button>
+          <button type="button" class="btn btn-danger" id="btn_stop">⏹ Stop</button>
+        </div>
+        <div class="toolbar-row">
+          <button type="button" class="btn" id="btn_export_scene_mp4" style="background:#065f46;color:#d1fae5;border-color:#047857;" title="Quickly render and download only the currently selected scene to test voice and audio">⬇ Test Selected Scene MP4</button>
+          <button type="button" class="btn btn-success" id="btn_export_mp4">⬇ Render &amp; Download Full HD MP4</button>
+        </div>
+      </div>
+
+      <div class="progress-box" id="progress_box">
+        <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:600;">
+          <span id="progress_text">Working...</span>
+          <span id="progress_pct">0%</span>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="progress_fill"></div></div>
+      </div>
+
+      <div class="export-done" id="export_done"></div>
+    </section>
+
+    <!-- Ordered Scenes Builder -->
+    <section class="card">
+      <h2>
+        <span>Scenes (<span id="scene_count">1</span>) — 1 Image or 3–8s Clip + 1 Dialogue per Scene</span>
+        <div class="toolbar-row">
+          <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;background:#1e293b;padding:6px 10px;border-radius:8px;border:1px solid #334155;" title="Automatically removes bottom-right Gemini / AI watermark cleanly from images before animation">
+            <input type="checkbox" id="auto_clean_ai_mark" checked /> ✂ Auto-Remove Gemini/AI Corner Mark
+          </label>
+          <button type="button" class="btn" id="btn_toggle_all_scenes" title="Collapse or expand all scene cards">▸ Collapse All</button>
+          <label class="btn btn-amber" style="cursor:pointer;">
+            📤 Batch Upload Images / Clips
+            <input type="file" id="batch_upload_imgs" multiple accept="image/*,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v" style="display:none;" />
+          </label>
+          <button type="button" class="btn btn-primary" id="btn_add_scene" draggable="true" title="Click to add at end, or drag between scenes to insert">+ Add Scene</button>
+        </div>
+      </h2>
+      <div class="scene-list" id="scene_list"></div>
+      <div class="scene-list-footer">
+        <span style="font-size:12px;color:#94a3b8;">💡 Tip: Collapse finished scenes with <strong>▾</strong>, reorder via <strong>⋮⋮</strong> drag handle, or drag <strong>+ Add Scene</strong> between scenes to insert.</span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-danger" id="btn_reset_all_bottom">🗑 Remove Everything &amp; New Story</button>
+          <button type="button" class="btn btn-amber" id="btn_batch_upload_bottom">📤 Batch Upload More Images / Clips</button>
+          <button type="button" class="btn btn-primary" id="btn_add_scene_bottom" draggable="true" title="Click to add at end, or drag up between scenes to insert">+ Add Scene</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast_box"></div>
+
+  <script src="/js/audioPlayer.js?v=2"></script>
+  <script src="/js/previewCanvas.js?v=3"></script>
+  <script src="/js/app.js?v=15"></script>
+</body>
+</html>
