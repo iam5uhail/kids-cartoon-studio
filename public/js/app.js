@@ -77,7 +77,87 @@
   }
 
   let voices = [];
+  let serverlessMode = false;
   let project = null;
+
+  const IDB_NAME = 'kids_cartoon_studio_blobs';
+  const IDB_STORE = 'files';
+
+  function openMediaDb() {
+    return new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') return reject(new Error('IndexedDB unavailable'));
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+          req.result.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function idbPutBlob(key, blob) {
+    const db = await openMediaDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(blob, key);
+      tx.oncomplete = () => resolve(key);
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  async function idbGetBlob(key) {
+    if (!key) return null;
+    const db = await openMediaDb();
+    return new Promise((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+  }
+
+  async function idbClearAll() {
+    try {
+      const db = await openMediaDb();
+      return await new Promise((resolve) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch (_) {}
+  }
+
+  function probeBrowserVideoDuration(url) {
+    return new Promise((resolve) => {
+      const v = document.createElement('video');
+      v.preload = 'metadata';
+      v.muted = true;
+      const done = (dur) => { v.src = ''; resolve(dur); };
+      v.onloadedmetadata = () => done(Number.isFinite(v.duration) && v.duration > 0 ? Number(v.duration.toFixed(2)) : 0);
+      v.onerror = () => done(0);
+      v.src = url;
+    });
+  }
+
+  async function storeLocalMediaFile(file) {
+    const isVid = String(file.type || '').startsWith('video/') || isVideoUrl(file.name);
+    const blobKey = `blob_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    await idbPutBlob(blobKey, file);
+    const url = URL.createObjectURL(file);
+    const mediaType = isVid ? 'video' : 'image';
+    renderer.registerMediaType(url, mediaType);
+    const clipDurationSec = isVid ? await probeBrowserVideoDuration(url) : 0;
+    return { url, originalUrl: url, blobKey, mediaType, clipDurationSec };
+  }
+
+  function isValidVoiceAudio(ln) {
+    if (!ln || !ln.audioUrl) return false;
+    if (ln.isMic) return true;
+    return ln.audioUrl.includes('v9_') || ln.audioUrl.startsWith('data:audio/');
+  }
   let selectedSceneIdx = 0;
   let selectedLineIdx = 0;
 
@@ -215,13 +295,14 @@
     const firstLine = (Array.isArray(sc.lines) && sc.lines.length ? sc.lines[0] : null) || {};
     const isMic = Boolean(firstLine.isMic);
     const rawAud = firstLine.audioUrl || null;
-    const validAud = (isMic || (rawAud && rawAud.includes('v9_'))) ? rawAud : null;
+    const validAud = (isMic || (rawAud && (rawAud.includes('v9_') || rawAud.startsWith('data:audio/')))) ? rawAud : null;
     const pid = mapPresetId(firstLine.presetId);
     const foundVoice = voices.find((v) => v.id === pid);
     return {
       id: sc.id || `sc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       imageUrl,
       originalUrl,
+      blobKey: sc.blobKey || '',
       mediaType: sc.mediaType || (isVideoUrl(imageUrl) ? 'video' : 'image'),
       clipDur: Number(sc.clipDur) || 0,
       bgSound: sc.bgSound || '',
@@ -238,6 +319,7 @@
           badgeColor: foundVoice?.badge || firstLine.badgeColor || '#6366F1',
           text: firstLine.text || '',
           audioUrl: validAud,
+          micBlobKey: firstLine.micBlobKey || '',
           dur: validAud ? (firstLine.dur || null) : null,
           isMic
         }
@@ -687,28 +769,35 @@
         const sIdx = Number(e.target.dataset.sidx);
         const file = e.target.files?.[0];
         if (!file) return;
-        const fd = new FormData();
-        fd.append('file', file);
         const cleanFlag = document.getElementById('auto_clean_ai_mark')?.checked ? '?cleanAiCorner=1' : '';
         try {
-          toast(`Uploading media for Scene ${sIdx + 1}...`);
-          const r = await fetch(`/api/upload-media${cleanFlag}`, { method: 'POST', body: fd });
-          const d = await r.json();
-          if (!d.success) throw new Error(d.message);
+          toast(`Loading media for Scene ${sIdx + 1}...`);
+          let d;
+          if (serverlessMode) {
+            d = await storeLocalMediaFile(file);
+          } else {
+            const fd = new FormData();
+            fd.append('file', file);
+            const r = await fetch(`/api/upload-media${cleanFlag}`, { method: 'POST', body: fd });
+            d = await r.json();
+            if (!d.success) throw new Error(d.message);
+          }
           const sc = project.scenes[sIdx];
           const isVid = d.mediaType === 'video' || isVideoUrl(d.url);
           sc.imageUrl = d.url;
           sc.originalUrl = d.originalUrl || d.url;
+          sc.blobKey = d.blobKey || '';
           sc.mediaType = isVid ? 'video' : 'image';
           sc.clipDur = Number(d.clipDurationSec) || 0;
-          sc.aiCleaned = isVid ? false : Boolean(cleanFlag);
-          sc.cleanMode = isVid ? '' : (cleanFlag ? 'delogo' : '');
+          sc.aiCleaned = (serverlessMode || isVid) ? false : Boolean(cleanFlag);
+          sc.cleanMode = (serverlessMode || isVid) ? '' : (cleanFlag ? 'delogo' : '');
           if (isVid) sc.animation = 'static';
+          renderer.registerMediaType(d.url, sc.mediaType);
           await renderer.preloadUrls([d.url]);
           saveProject();
           renderSceneCards();
           selectScene(sIdx);
-          toast(isVid ? `Scene ${sIdx + 1} video clip (${sc.clipDur ? sc.clipDur.toFixed(1) + 's' : 'ready'}) uploaded!` : `Scene ${sIdx + 1} image uploaded!`);
+          toast(isVid ? `Scene ${sIdx + 1} video clip (${sc.clipDur ? sc.clipDur.toFixed(1) + 's' : 'ready'}) loaded!` : `Scene ${sIdx + 1} image loaded!`);
         } catch (err) {
           toast('Upload error: ' + err.message, 5000);
         } finally {
@@ -723,6 +812,7 @@
         const sc = project.scenes[sIdx];
         sc.imageUrl = '';
         sc.originalUrl = '';
+        sc.blobKey = '';
         sc.mediaType = 'image';
         sc.clipDur = 0;
         sc.aiCleaned = false;
@@ -886,7 +976,7 @@
         selectScene(sIdx);
         try {
           await audio.ensureContext();
-          if (!ln.audioUrl || (!ln.isMic && !ln.audioUrl.includes('v9_'))) {
+          if (!isValidVoiceAudio(ln)) {
             toast('Generating voice...');
             const r = await fetch('/api/tts', {
               method: 'POST',
@@ -975,6 +1065,15 @@
             saveProject();
             renderSceneCards();
             toast('Recorded voice attached!');
+          } else if (serverlessMode) {
+            const bk = `mic_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            await idbPutBlob(bk, blob);
+            ln.micBlobKey = bk;
+            ln.audioUrl = URL.createObjectURL(blob);
+            ln.isMic = true;
+            saveProject();
+            renderSceneCards();
+            toast('Recorded mic voice attached!');
           } else {
             toast('Voice convert error: ' + (d.message || 'failed'), 4500);
           }
@@ -997,7 +1096,7 @@
   async function prepPlaybackAudio(scenesSubset) {
     const missing = [];
     scenesSubset.forEach((sc) => (sc.lines || []).forEach((ln) => {
-      const needsSynth = !ln.audioUrl || (!ln.isMic && !ln.audioUrl.includes('v9_'));
+      const needsSynth = !isValidVoiceAudio(ln);
       if (needsSynth && ln.text && ln.text.trim()) missing.push(ln);
     }));
 
@@ -1139,11 +1238,83 @@
     saveProject();
   }
 
+  async function exportBrowserVideo({ startIdx, endIdx, label, exportBtns }) {
+    try {
+      stopPlayback();
+      await audio.ensureContext();
+      const subset = project.scenes.slice(startIdx, endIdx + 1);
+      setProgress(true, `Preparing voices & media for ${label}...`, 8);
+      const allUrls = [project.watermark?.logoUrl];
+      subset.forEach((s) => allUrls.push(s.imageUrl));
+      await Promise.all([prepPlaybackAudio(subset), renderer.preloadUrls(allUrls)]);
+
+      const vStream = canvas.captureStream ? canvas.captureStream(24) : null;
+      if (!vStream) throw new Error('Browser canvas recording is not supported in this browser.');
+      const aStream = audio.getCaptureStream();
+      const tracks = [...vStream.getVideoTracks(), ...(aStream ? aStream.getAudioTracks() : [])];
+      const combined = new MediaStream(tracks);
+
+      const mimeCandidates = [
+        'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+        'video/mp4',
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm'
+      ];
+      const mimeType = mimeCandidates.find((m) => window.MediaRecorder?.isTypeSupported?.(m)) || '';
+      const recorder = new MediaRecorder(combined, mimeType ? { mimeType, videoBitsPerSecond: 4000000 } : undefined);
+      const chunks = [];
+      recorder.ondataavailable = (ev) => { if (ev.data?.size > 0) chunks.push(ev.data); };
+
+      const donePromise = new Promise((resolve) => {
+        recorder.onstop = () => resolve();
+      });
+
+      recorder.start(250);
+      await playRange(startIdx, endIdx);
+      if (recorder.state !== 'inactive') {
+        recorder.stop();
+        await donePromise;
+      }
+
+      const outType = mimeType || 'video/webm';
+      const ext = outType.includes('mp4') ? 'mp4' : 'webm';
+      const safeTitle = (String(project.title || 'story_video').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) || 'story_video');
+      const filename = `${safeTitle}_${Date.now()}.${ext}`;
+      const blob = new Blob(chunks, { type: outType });
+      const dlUrl = URL.createObjectURL(blob);
+
+      const box = document.getElementById('export_done');
+      box.style.display = 'block';
+      box.innerHTML = `
+        <strong>🎉 ${esc(label)} Created Successfully!</strong><br>
+        File: <code>${esc(filename)}</code><br>
+        <a href="${dlUrl}" download="${esc(filename)}" style="display:inline-block;margin-top:8px;padding:8px 14px;background:#10b981;color:#052e16;border-radius:8px;text-decoration:none;font-weight:700;">
+          ⬇ Download ${esc(filename)}
+        </a>
+      `;
+      const a = document.createElement('a');
+      a.href = dlUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast(`${label} Complete!`);
+      setProgress(false);
+    } catch (err) {
+      stopPlayback();
+      toast('Export failed: ' + err.message, 6000);
+      setProgress(false);
+    } finally {
+      exportBtns.forEach((b) => { b.disabled = false; });
+    }
+  }
+
   async function exportScenesMp4({ scenesToExport, titleOverride, label, triggerBtn }) {
     if (!scenesToExport.length) return;
     const missingIdx = scenesToExport.findIndex((s) => !s.imageUrl);
     if (missingIdx !== -1) {
-      toast('Please upload an image or video clip for every selected Scene before exporting MP4!', 5000);
+      toast('Please upload an image or video clip for every selected Scene before exporting!', 5000);
       return;
     }
 
@@ -1154,6 +1325,14 @@
     ].filter(Boolean);
     exportBtns.forEach((b) => { b.disabled = true; });
     document.getElementById('export_done').style.display = 'none';
+
+    if (serverlessMode) {
+      const startIdx = scenesToExport.length === 1 ? selectedSceneIdx : 0;
+      const endIdx = scenesToExport.length === 1 ? selectedSceneIdx : project.scenes.length - 1;
+      await exportBrowserVideo({ startIdx, endIdx, label, exportBtns });
+      return;
+    }
+
     setProgress(true, `Sending ${label} to fast HD MP4 renderer...`, 4);
 
     const payloadProject = {
@@ -1258,15 +1437,30 @@
   document.getElementById('custom_music_file').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const fd = new FormData();
-    fd.append('music', file);
-    const r = await fetch('/api/upload-music', { method: 'POST', body: fd });
-    const d = await r.json();
-    if (d.success) {
-      project.customMusicUrl = d.url;
-      await audio.setCustomMusic(d.url);
-      saveProject();
-      toast('Custom background music uploaded!');
+    try {
+      if (serverlessMode) {
+        const bk = `music_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        await idbPutBlob(bk, file);
+        const url = URL.createObjectURL(file);
+        project.customMusicUrl = url;
+        project.customMusicBlobKey = bk;
+        await audio.setCustomMusic(url);
+        saveProject();
+        toast('Custom background music loaded!');
+        return;
+      }
+      const fd = new FormData();
+      fd.append('music', file);
+      const r = await fetch('/api/upload-music', { method: 'POST', body: fd });
+      const d = await r.json();
+      if (d.success) {
+        project.customMusicUrl = d.url;
+        await audio.setCustomMusic(d.url);
+        saveProject();
+        toast('Custom background music uploaded!');
+      }
+    } finally {
+      e.target.value = '';
     }
   });
 
@@ -1283,20 +1477,37 @@
   document.getElementById('wm_logo_file').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const fd = new FormData();
-    fd.append('file', file);
-    const r = await fetch('/api/upload-media', { method: 'POST', body: fd });
-    const d = await r.json();
-    if (d.success) {
-      project.watermark.logoUrl = d.url;
-      await renderer.preloadUrls([d.url]);
-      syncTopInputsFromProject();
-      saveProject();
-      toast('Watermark logo uploaded!');
+    try {
+      if (serverlessMode) {
+        const bk = `logo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        await idbPutBlob(bk, file);
+        const url = URL.createObjectURL(file);
+        project.watermark.logoUrl = url;
+        project.watermark.logoBlobKey = bk;
+        await renderer.preloadUrls([url]);
+        syncTopInputsFromProject();
+        saveProject();
+        toast('Watermark logo loaded!');
+        return;
+      }
+      const fd = new FormData();
+      fd.append('file', file);
+      const r = await fetch('/api/upload-media', { method: 'POST', body: fd });
+      const d = await r.json();
+      if (d.success) {
+        project.watermark.logoUrl = d.url;
+        await renderer.preloadUrls([d.url]);
+        syncTopInputsFromProject();
+        saveProject();
+        toast('Watermark logo uploaded!');
+      }
+    } finally {
+      e.target.value = '';
     }
   });
   document.getElementById('btn_clear_wm_logo').addEventListener('click', () => {
     project.watermark.logoUrl = '';
+    project.watermark.logoBlobKey = '';
     syncTopInputsFromProject();
     saveProject();
   });
@@ -1337,24 +1548,33 @@
   document.getElementById('batch_upload_imgs').addEventListener('change', async (e) => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
-    const fd = new FormData();
-    files.forEach((f) => fd.append('files', f));
     const cleanFlag = document.getElementById('auto_clean_ai_mark')?.checked ? '?cleanAiCorner=1' : '';
     try {
-      toast(`Uploading ${files.length} image(s)...`);
-      const r = await fetch(`/api/upload-media-batch${cleanFlag}`, { method: 'POST', body: fd });
-      const d = await r.json();
-      if (!d.success) throw new Error(d.message);
+      toast(`Loading ${files.length} file(s)...`);
+      let uploadedFiles;
+      if (serverlessMode) {
+        uploadedFiles = [];
+        for (const f of files) uploadedFiles.push(await storeLocalMediaFile(f));
+      } else {
+        const fd = new FormData();
+        files.forEach((f) => fd.append('files', f));
+        const r = await fetch(`/api/upload-media-batch${cleanFlag}`, { method: 'POST', body: fd });
+        const d = await r.json();
+        if (!d.success) throw new Error(d.message);
+        uploadedFiles = d.files;
+      }
       const onlyOneEmpty = project.scenes.length === 1 && !project.scenes[0].imageUrl && !project.scenes[0].lines[0]?.text;
       const varietyCycle = ['ken-burns', 'pan-right', 'tilt-up', 'handheld-walk', 'dramatic-tilt', 'pan-left', 'zoom-out', 'float'];
-      const newScenes = d.files.map((f, idx) => {
+      const newScenes = uploadedFiles.map((f, idx) => {
         const isVid = f.mediaType === 'video' || isVideoUrl(f.url);
         const sc = emptyScene(f.url, isVid ? 'static' : varietyCycle[idx % varietyCycle.length]);
         sc.originalUrl = f.originalUrl || f.url;
+        sc.blobKey = f.blobKey || '';
         sc.mediaType = isVid ? 'video' : 'image';
         sc.clipDur = Number(f.clipDurationSec) || 0;
-        sc.aiCleaned = isVid ? false : Boolean(cleanFlag);
-        sc.cleanMode = isVid ? '' : (cleanFlag ? 'delogo' : '');
+        sc.aiCleaned = (serverlessMode || isVid) ? false : Boolean(cleanFlag);
+        sc.cleanMode = (serverlessMode || isVid) ? '' : (cleanFlag ? 'delogo' : '');
+        renderer.registerMediaType(f.url, sc.mediaType);
         return sc;
       });
       project.scenes = onlyOneEmpty ? newScenes : [...project.scenes, ...newScenes];
@@ -1382,6 +1602,7 @@
       await fetch('/api/reset-all', { method: 'POST' });
     } catch (_) {}
 
+    await idbClearAll();
     localStorage.removeItem(STORAGE_KEY);
     if (renderer?.imageCache) renderer.imageCache.clear();
     if (audio?.bufferCache) audio.bufferCache.clear();
@@ -1460,6 +1681,7 @@
     .then((r) => r.json())
     .then(async (d) => {
       voices = d.voices || [];
+      serverlessMode = Boolean(d.serverlessMode);
       let restored = null;
       try { restored = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch (_) {}
       project = restored && restored.scenes?.length ? restored : emptyProject();
@@ -1468,6 +1690,41 @@
       delete project.characters;
       project.scenes = project.scenes.map((s) => normalizeScene(s));
 
+      if (serverlessMode) {
+        if (project.watermark?.logoBlobKey) {
+          const b = await idbGetBlob(project.watermark.logoBlobKey);
+          if (b) project.watermark.logoUrl = URL.createObjectURL(b);
+          else project.watermark.logoUrl = '';
+        }
+        if (project.customMusicBlobKey) {
+          const b = await idbGetBlob(project.customMusicBlobKey);
+          if (b) project.customMusicUrl = URL.createObjectURL(b);
+          else project.customMusicUrl = null;
+        }
+        for (const sc of project.scenes) {
+          if (sc.blobKey) {
+            const b = await idbGetBlob(sc.blobKey);
+            if (b) {
+              const u = URL.createObjectURL(b);
+              sc.imageUrl = u;
+              sc.originalUrl = u;
+              renderer.registerMediaType(u, sc.mediaType || 'image');
+            } else {
+              sc.imageUrl = '';
+              sc.originalUrl = '';
+            }
+          } else if (sc.imageUrl && String(sc.imageUrl).startsWith('blob:')) {
+            sc.imageUrl = '';
+            sc.originalUrl = '';
+          }
+          const ln = sc.lines?.[0];
+          if (ln?.isMic && ln.micBlobKey) {
+            const mb = await idbGetBlob(ln.micBlobKey);
+            if (mb) ln.audioUrl = URL.createObjectURL(mb);
+          }
+        }
+      }
+
       const bootUrls = [project.watermark.logoUrl, ...project.scenes.map((s) => s.imageUrl)];
       await renderer.preloadUrls(bootUrls);
       if (project.customMusicUrl) audio.setCustomMusic(project.customMusicUrl).catch(() => {});
@@ -1475,7 +1732,7 @@
       syncTopInputsFromProject();
       renderSceneCards();
       selectScene(0);
-      cleanUncleanedScenes();
+      if (!serverlessMode) cleanUncleanedScenes();
       requestAnimationFrame(renderLoop);
     });
 })();

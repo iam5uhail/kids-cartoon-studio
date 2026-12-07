@@ -1,5 +1,6 @@
 const express = require('express');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const multer = require('multer');
@@ -9,24 +10,30 @@ const { renderProjectToMp4 } = require('./lib/videoExporter');
 
 const app = express();
 const PORT = process.env.PORT || 3400;
+const IS_VERCEL = Boolean(process.env.VERCEL || process.env.NOW_REGION);
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const CACHE_DIR = path.join(__dirname, 'cache');
-const EXPORTS_DIR = path.join(__dirname, 'exports');
-const UPLOADS_DIR = path.join(__dirname, 'uploads');
+const DATA_ROOT = IS_VERCEL ? path.join(os.tmpdir(), 'kids-cartoon-studio') : __dirname;
+const CACHE_DIR = path.join(DATA_ROOT, 'cache');
+const EXPORTS_DIR = path.join(DATA_ROOT, 'exports');
+const UPLOADS_DIR = path.join(DATA_ROOT, 'uploads');
 const HUMAN_VOICES_DIR = path.join(CACHE_DIR, 'voices');
 const TTS_CACHE_DIR = path.join(CACHE_DIR, 'tts');
 const JOBS_DIR = path.join(CACHE_DIR, 'jobs');
 
-[PUBLIC_DIR, CACHE_DIR, EXPORTS_DIR, UPLOADS_DIR, HUMAN_VOICES_DIR, TTS_CACHE_DIR, JOBS_DIR].forEach((d) =>
-  fs.mkdirSync(d, { recursive: true })
-);
+[CACHE_DIR, EXPORTS_DIR, UPLOADS_DIR, HUMAN_VOICES_DIR, TTS_CACHE_DIR, JOBS_DIR].forEach((d) => {
+  try { fs.mkdirSync(d, { recursive: true }); } catch (_) {}
+});
 
 app.use(express.json({ limit: '15mb' }));
 app.use(express.static(PUBLIC_DIR));
 app.use('/cache', express.static(CACHE_DIR));
 app.use('/exports', express.static(EXPORTS_DIR));
 app.use('/uploads', express.static(UPLOADS_DIR));
+
+app.get('/', (_req, res) => {
+  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+});
 
 const upload = multer({
   dest: UPLOADS_DIR,
@@ -130,12 +137,13 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     ffmpegReady: Boolean(ffmpegPath && fs.existsSync(ffmpegPath)),
-    voicesCount: VOICE_PRESETS.length
+    voicesCount: VOICE_PRESETS.length,
+    serverlessMode: IS_VERCEL
   });
 });
 
 app.get('/api/voices', (_req, res) => {
-  res.json({ voices: VOICE_PRESETS });
+  res.json({ voices: VOICE_PRESETS, serverlessMode: IS_VERCEL });
 });
 
 app.post('/api/upload-media', upload.single('file'), async (req, res) => {
@@ -243,12 +251,24 @@ app.post('/api/convert-voice', upload.single('audio'), (req, res) => {
     (err) => {
       try { fs.unlinkSync(inPath); } catch (_) {}
       if (err) return res.status(500).json({ success: false, message: err.message });
+      if (IS_VERCEL) {
+        try {
+          const b64 = fs.readFileSync(outPath).toString('base64');
+          try { fs.unlinkSync(outPath); } catch (_) {}
+          return res.json({ success: true, audioUrl: `data:audio/mpeg;base64,${b64}` });
+        } catch (readErr) {
+          return res.status(500).json({ success: false, message: readErr.message });
+        }
+      }
       res.json({ success: true, audioUrl: `/cache/voices/${outName}` });
     }
   );
 });
 
 app.post('/api/render-mp4', (req, res) => {
+  if (IS_VERCEL) {
+    return res.status(400).json({ success: false, message: 'Server-side Windows MP4 render is unavailable on Vercel serverless. Use browser export.' });
+  }
   const project = req.body?.project;
   if (!project || !Array.isArray(project.scenes) || !project.scenes.length) {
     return res.status(400).json({ success: false, message: 'Add at least one scene with an image first.' });
@@ -310,6 +330,10 @@ app.post('/api/reset-all', (_req, res) => {
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`\n  Simple Story Video Studio running at http://localhost:${PORT}\n`);
-});
+if (!IS_VERCEL && require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`\n  Simple Story Video Studio running at http://localhost:${PORT}\n`);
+  });
+}
+
+module.exports = app;

@@ -15,6 +15,8 @@ class AudioPlayerEngine {
     this.customMusicSource = null;
     this.currentVoiceSource = null;
     this.bufferCache = new Map();
+    this.captureDest = null;
+    this._captureWired = false;
   }
 
   ensureContext() {
@@ -30,6 +32,19 @@ class AudioPlayerEngine {
     }
     if (this.ctx.state === 'suspended') return this.ctx.resume();
     return Promise.resolve();
+  }
+
+  getCaptureStream() {
+    if (!this.ctx) this.ensureContext();
+    if (!this.captureDest && this.ctx?.createMediaStreamDestination) {
+      this.captureDest = this.ctx.createMediaStreamDestination();
+    }
+    if (this.captureDest && !this._captureWired) {
+      this.musicGain.connect(this.captureDest);
+      this.voiceGain.connect(this.captureDest);
+      this._captureWired = true;
+    }
+    return this.captureDest ? this.captureDest.stream : null;
   }
 
   setMusicVolume(v) {

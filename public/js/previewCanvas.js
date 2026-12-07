@@ -5,6 +5,7 @@ class StoryPreviewRenderer {
     this.width = 1280;
     this.height = 720;
     this.imageCache = new Map();
+    this.mediaTypes = new Map();
   }
 
   setRatio(ratio) {
@@ -15,7 +16,12 @@ class StoryPreviewRenderer {
     this.canvas.height = this.height;
   }
 
+  registerMediaType(url, mediaType) {
+    if (url && mediaType) this.mediaTypes.set(url, mediaType);
+  }
+
   isVideoUrl(url) {
+    if (this.mediaTypes.get(url) === 'video') return true;
     return /\.(mp4|webm|mov|m4v)(\?|$)/i.test(String(url || ''));
   }
 
