@@ -3,167 +3,270 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Story Video Studio — Image + Dialogue + Watermark + Animation</title>
-  <link rel="stylesheet" href="/css/studio.css" />
+  <title>Story Studio — Cartoon Voice Cloner &amp; Scene Maker</title>
+  <link rel="stylesheet" href="/css/studio.css?v=7" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <div class="brand-logo">🎬</div>
-      <div>
-        <h1>Simple Story Video Studio</h1>
-        <span>Upload Image or 3–8s Clip 1 + Dialogue 1 → Scene 2 → Add Watermark, Background Voices &amp; Animations → Export Full MP4</span>
+  <header class="el-topbar">
+    <div class="el-brand">
+      <div class="el-logo">🎬</div>
+      <div class="el-brand-text">
+        <span class="el-title">Simple Story Video Studio</span>
+        <span class="el-sub">Voice Cloning · Scene Dialogues · Watermark · Big Preview · HD MP4</span>
       </div>
     </div>
-    <button type="button" class="btn btn-danger" id="btn_reset_all">🗑 New Story (Remove Everything)</button>
+
+    <div class="el-top-actions">
+      <button type="button" class="el-btn el-btn-ghost" id="btn_eleven_key_modal" title="Optional ElevenLabs API Key">🔑 ElevenLabs Key</button>
+      <button type="button" class="el-btn el-btn-danger" id="btn_reset_all">🗑 New Story (Remove Everything)</button>
+    </div>
   </header>
 
-  <main class="shell">
-    <!-- Video Preview + Global Watermark & Audio Controls -->
-    <section class="card">
-      <div class="toolbar-row">
-        <input type="text" id="story_title" placeholder="Video Title (optional intro banner)..." style="flex:1;min-width:200px;" />
-        <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
-          <input type="checkbox" id="show_title_banner" /> Show Title Intro
-        </label>
-        <select id="aspect_ratio" style="width:auto;">
-          <option value="16:9" selected>16:9 YouTube (1280×720)</option>
-          <option value="9:16">9:16 Shorts / Reels (720×1280)</option>
-          <option value="1:1">1:1 Square (1080×1080)</option>
-        </select>
-        <select id="zoom_mode" style="width:auto;" title="Control camera framing across all scenes">
-          <option value="normal" selected>🖼 View: Real Full Size (Edge-to-Edge)</option>
-          <option value="close">🎥 View: Gentle Cinematic Zoom</option>
-        </select>
-        <select id="music_mood" style="width:auto;" title="Background music or ambient soundscapes">
-          <option value="none">No Music / Sound (Voice Only)</option>
-          <hr />
-          <option value="birds-nature">🐦 Morning Birds &amp; Forest Breeze</option>
-          <option value="village-morning">🌄 Village Morning (Rooster &amp; Birds)</option>
-          <option value="waterfall-river">💧 Waterfall &amp; Flowing River</option>
-          <option value="rain-thunder">🌧 Gentle Rain &amp; Soft Thunder</option>
-          <option value="night-crickets">🦗 Night Crickets &amp; Quiet Owl</option>
-          <option value="jungle-animals">🌴 Jungle Woods &amp; Exotic Birds</option>
-          <hr />
-          <option value="children-playing">👧 Children Playing &amp; Park Laughter</option>
-          <option value="school-playground">🏫 School Yard &amp; Kids Chatter</option>
-          <option value="farm-animals">🐄 Village Farm &amp; Cowbell Breeze</option>
-          <option value="market-fair">🎪 Village Mela / Fair Crowd &amp; Flute</option>
-          <hr />
-          <option value="happy-playful" selected>🎵 Happy Village Tune</option>
-          <option value="adventure">🏃 Upbeat Adventure</option>
-          <option value="village-temple">🔔 Peaceful Village &amp; Temple Bells</option>
-          <option value="magic-fairy">✨ Magical Fairy Sparkles</option>
-          <option value="dramatic-mystery">⚡ Suspense / Royal Court Drama</option>
-          <option value="sad-emotional">🎻 Emotional / Sad Story Pad</option>
-          <option value="calm-bedtime">🌙 Soft Bedtime Lullaby</option>
-        </select>
-        <label class="btn" style="padding:7px 10px;font-size:11.5px;cursor:pointer;">
-          🎵 Custom MP3
-          <input type="file" id="custom_music_file" accept="audio/*" style="display:none;" />
-        </label>
-        <span style="font-size:11.5px;color:#94a3b8;">Vol: <span id="music_vol_lbl">18%</span></span>
-        <input type="range" id="music_vol" min="0" max="50" value="18" style="width:76px;" />
-        <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
-          <input type="checkbox" id="show_subtitles" checked /> Subtitles
-        </label>
-      </div>
-
-      <!-- Watermark Text / Logo / Label Controls -->
-      <div class="wm-panel">
-        <span style="font-size:12px;font-weight:700;color:#38bdf8;">🏷 Watermark / Label:</span>
-        <input type="text" id="wm_text" placeholder="Watermark text or @ChannelName..." style="width:210px;" />
-        <label class="btn" style="padding:6px 10px;font-size:11.5px;cursor:pointer;">
-          🖼 Upload Logo
-          <input type="file" id="wm_logo_file" accept="image/*" style="display:none;" />
-        </label>
-        <img id="wm_logo_preview" alt="Logo" style="display:none;width:28px;height:28px;object-fit:contain;border-radius:5px;background:#0f172a;border:1px solid #334155;" />
-        <button type="button" class="mini-btn" id="btn_clear_wm_logo" style="display:none;color:#fca5a5;">✕ Logo</button>
-
-        <select id="wm_position" style="width:auto;padding:6px 8px;font-size:12px;">
-          <option value="top-right" selected>Top-Right</option>
-          <option value="top-left">Top-Left</option>
-          <option value="top-center">Top-Center</option>
-          <option value="bottom-right">Bottom-Right</option>
-          <option value="bottom-left">Bottom-Left</option>
-        </select>
-
-        <select id="wm_style" style="width:auto;padding:6px 8px;font-size:12px;">
-          <option value="pill" selected>Dark Pill Label</option>
-          <option value="ribbon">Blue Ribbon Label</option>
-          <option value="shadow">Clean Shadow Text</option>
-        </select>
-
-        <select id="wm_size" style="width:auto;padding:6px 8px;font-size:12px;">
-          <option value="sm">Small Logo</option>
-          <option value="md">Medium Logo</option>
-          <option value="lg" selected>Large Logo</option>
-          <option value="xl">Extra Large (XL)</option>
-        </select>
-
-        <span style="font-size:11.5px;color:#94a3b8;">Opacity: <span id="wm_opacity_lbl">85%</span></span>
-        <input type="range" id="wm_opacity" min="15" max="100" value="85" style="width:76px;" />
-      </div>
-
-      <div class="stage-wrap">
-        <canvas id="previewCanvas" width="1280" height="720"></canvas>
-      </div>
-
-      <div class="actions-bar">
-        <div class="toolbar-row">
-          <button type="button" class="btn btn-primary" id="btn_play_scene">▶ Preview Selected Scene</button>
-          <button type="button" class="btn btn-amber" id="btn_play_all">▶ Play Full Combined Video</button>
-          <button type="button" class="btn btn-danger" id="btn_stop">⏹ Stop</button>
+  <main class="studio-shell">
+    <!-- Top Studio Workspace: Left Voices/Backgrounds + Right Big Logo & Preview Stage -->
+    <section class="studio-hero-grid">
+      <!-- Left Column: Saved Character Voices & Background Audio Library -->
+      <aside class="el-sidebar studio-panel">
+        <div class="el-tabs">
+          <button type="button" class="el-tab active" id="tab_voices">🎭 Character Voices</button>
+          <button type="button" class="el-tab" id="tab_backgrounds">🌄 Backgrounds</button>
         </div>
-        <div class="toolbar-row">
-          <button type="button" class="btn" id="btn_export_scene_mp4" style="background:#065f46;color:#d1fae5;border-color:#047857;" title="Quickly render and download only the currently selected scene to test voice and audio">⬇ Test Selected Scene MP4</button>
-          <button type="button" class="btn btn-success" id="btn_export_mp4">⬇ Render &amp; Download Full HD MP4</button>
-        </div>
-      </div>
 
-      <div class="progress-box" id="progress_box">
-        <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:600;">
-          <span id="progress_text">Working...</span>
-          <span id="progress_pct">0%</span>
-        </div>
-        <div class="progress-track"><div class="progress-fill" id="progress_fill"></div></div>
-      </div>
+        <!-- Character Voices Tab -->
+        <div class="el-tab-panel active" id="panel_voices">
+          <div class="el-panel-block">
+            <div class="el-block-title">Upload or Record Voice Sample</div>
+            <p class="el-hint">Add an ElevenLabs voice sample or record your voice. Apply to any scene so each scene speaks its own dialogue in that character's voice.</p>
+            <input type="text" id="char_lib_label" class="el-input" placeholder="Voice name (optional, e.g. Viraj, Wise King)" />
+            <div class="el-row-2">
+              <label class="el-btn el-btn-primary el-btn-full" style="cursor:pointer;">
+                + Upload Sample
+                <input type="file" id="upload_char_lib" multiple accept="audio/*" style="display:none;" />
+              </label>
+              <button type="button" class="el-btn el-btn-amber el-btn-full" id="btn_lib_record">🎤 Record Sample</button>
+            </div>
+            <select id="lib_rec_style" class="el-select" title="Cartoon character style when recording a sample here"></select>
+          </div>
 
-      <div class="export-done" id="export_done"></div>
+          <div class="el-scroll-section">
+            <div class="el-section-label">Your Saved Character Voices</div>
+            <div class="el-lib-list" id="char_lib_list"></div>
+
+            <div class="el-section-label" style="margin-top:14px;">Built-in Neural Story Voices</div>
+            <div class="el-lib-list" id="builtin_voice_list"></div>
+          </div>
+        </div>
+
+        <!-- Backgrounds Tab -->
+        <div class="el-tab-panel" id="panel_backgrounds">
+          <div class="el-panel-block">
+            <div class="el-block-title">Background Audio Mix</div>
+            <div class="el-slider-row">
+              <span>Bg Volume</span>
+              <input type="range" id="music_vol" min="0" max="200" value="80" />
+              <strong id="music_vol_lbl">80%</strong>
+            </div>
+            <select id="music_mood" class="el-select" title="Global default background mood when a scene does not override">
+              <option value="none">Default: No Background Sound</option>
+              <hr />
+              <option value="birds-nature">🐦 Morning Birds &amp; Forest Breeze</option>
+              <option value="village-morning">🌄 Village Morning (Rooster &amp; Birds)</option>
+              <option value="waterfall-river">💧 Waterfall &amp; Flowing River</option>
+              <option value="rain-thunder">🌧 Gentle Rain &amp; Soft Thunder</option>
+              <option value="night-crickets">🦗 Night Crickets &amp; Quiet Owl</option>
+              <option value="jungle-animals">🌴 Jungle Woods &amp; Exotic Birds</option>
+              <hr />
+              <option value="children-playing">👧 Children Playing &amp; Park Laughter</option>
+              <option value="school-playground">🏫 School Yard &amp; Kids Chatter</option>
+              <option value="farm-animals">🐄 Village Farm &amp; Cowbell Breeze</option>
+              <option value="market-fair">🎪 Village Mela / Fair Crowd &amp; Flute</option>
+              <hr />
+              <option value="happy-playful" selected>🎵 Happy Village Tune</option>
+              <option value="adventure">🏃 Upbeat Adventure</option>
+              <option value="village-temple">🔔 Peaceful Village &amp; Temple Bells</option>
+              <option value="magic-fairy">✨ Magical Fairy Sparkles</option>
+              <option value="dramatic-mystery">⚡ Suspense / Royal Court Drama</option>
+              <option value="sad-emotional">🎻 Emotional / Sad Story Pad</option>
+              <option value="calm-bedtime">🌙 Soft Bedtime Lullaby</option>
+            </select>
+            <div class="el-row-2">
+              <label class="el-btn el-btn-amber el-btn-full" style="cursor:pointer;">
+                + Upload Bg Voices
+                <input type="file" id="upload_bg_lib" multiple accept="audio/*" style="display:none;" />
+              </label>
+              <label class="el-btn el-btn-ghost el-btn-full" style="cursor:pointer;" title="Global music track across all scenes">
+                🎵 Global Track
+                <input type="file" id="custom_music_file" accept="audio/*" style="display:none;" />
+              </label>
+            </div>
+            <p class="el-hint">Uploaded sounds stay 100% unchanged and clearly hearable across scenes.</p>
+          </div>
+
+          <div class="el-scroll-section">
+            <div class="el-section-label">Your Background Sound Collection</div>
+            <div class="el-lib-list" id="bg_lib_list"></div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Right Main Stage: BIG Logo / Watermark Controls + BIG Preview + Playback & Export -->
+      <section class="studio-stage-panel studio-panel">
+        <!-- Story Info & Display Toggles -->
+        <div class="stage-toolbar">
+          <input type="text" id="story_title" class="el-input" placeholder="Story Title (optional)..." style="flex:1;min-width:190px;" />
+          <select id="aspect_ratio" class="el-select" style="width:auto;">
+            <option value="16:9">16:9 YouTube</option>
+            <option value="9:16">9:16 Shorts / Reels</option>
+            <option value="1:1">1:1 Square</option>
+          </select>
+          <select id="zoom_mode" class="el-select" style="width:auto;" title="Camera Zoom / Framing">
+            <option value="normal" selected>Standard Edge-to-Edge</option>
+            <option value="close">Slightly Closer Crop</option>
+          </select>
+          <label class="el-check"><input type="checkbox" id="show_title_banner" /> Title Banner</label>
+          <label class="el-check"><input type="checkbox" id="show_subtitles" checked /> Subtitles</label>
+          <label class="el-check" title="Keep uploaded MP4/video clips clean without subtitle boxes unless checked"><input type="checkbox" id="show_subtitles_clips" /> Clip Overlays</label>
+        </div>
+
+        <!-- Visible BIG Logo & Watermark Panel (Always Visible Above Big Preview) -->
+        <div class="wm-bar-panel">
+          <span class="wm-tag">🏷 Logo &amp; Watermark:</span>
+          <input type="text" id="wm_text" class="el-input" placeholder="Watermark text or @ChannelName..." style="width:190px;" />
+          <label class="el-btn el-btn-ghost" style="cursor:pointer;">
+            🖼 Upload Logo
+            <input type="file" id="wm_logo_file" accept="image/*" style="display:none;" />
+          </label>
+          <img id="wm_logo_preview" alt="Logo" style="display:none;width:32px;height:32px;object-fit:contain;border-radius:6px;background:#080b12;border:1px solid #334155;" />
+          <button type="button" class="mini-btn" id="btn_clear_wm_logo" style="display:none;color:#fca5a5;">✕ Logo</button>
+
+          <select id="wm_position" class="el-select" style="width:auto;">
+            <option value="top-right" selected>Top-Right</option>
+            <option value="top-left">Top-Left</option>
+            <option value="top-center">Top-Center</option>
+            <option value="bottom-right">Bottom-Right</option>
+            <option value="bottom-left">Bottom-Left</option>
+          </select>
+          <select id="wm_style" class="el-select" style="width:auto;">
+            <option value="pill" selected>Dark Pill</option>
+            <option value="ribbon">Blue Ribbon</option>
+            <option value="shadow">Clean Shadow</option>
+          </select>
+          <select id="wm_size" class="el-select" style="width:auto;">
+            <option value="sm">Small Logo</option>
+            <option value="md">Medium Logo</option>
+            <option value="lg" selected>Large Logo</option>
+            <option value="xl">Extra Large (XL)</option>
+          </select>
+          <div class="el-slider-row" style="width:140px;">
+            <span>Opacity</span>
+            <input type="range" id="wm_opacity" min="15" max="100" value="85" />
+            <strong id="wm_opacity_lbl">85%</strong>
+          </div>
+        </div>
+
+        <!-- BIG Hero Preview Canvas -->
+        <div class="big-stage-wrap">
+          <canvas id="previewCanvas" width="1280" height="720"></canvas>
+        </div>
+
+        <!-- Background Audio Mixer Strip (Always Visible) -->
+        <div class="stage-bg-mix-bar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:8px 12px;border-radius:10px;background:#111827;border:1px solid rgba(56,189,248,0.22);margin-top:8px;">
+          <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:250px;">
+            <span style="font-size:12px;font-weight:700;color:#7dd3fc;white-space:nowrap;">🔊 Master Bg Volume</span>
+            <input type="range" id="music_vol_stage" min="0" max="200" value="80" style="flex:1;max-width:240px;accent-color:#38bdf8;" />
+            <strong id="music_vol_stage_lbl" style="font-size:12px;color:#e0f2fe;min-width:42px;">80%</strong>
+          </div>
+          <label class="el-check" style="background:#161d2e;padding:5px 10px;border-radius:8px;border:1px solid rgba(148,163,184,0.18);font-size:12px;" title="By default background audio stays full volume while speaking. Check this only if you want background to dip under narrator/character voices.">
+            <input type="checkbox" id="duck_bg_under_speech" /> Lower Bg While Speaking
+          </label>
+        </div>
+
+        <!-- Animated Speaking Visualizer Bar + Export Controls -->
+        <div class="stage-footer-row">
+          <div class="el-visualizer-card" id="studio_visualizer" style="flex:1;min-width:250px;">
+            <div class="el-vis-avatar" id="vis_avatar">🎙️</div>
+            <div class="el-vis-meta">
+              <div class="el-vis-title" id="vis_speaker">Ready to Preview</div>
+              <div class="el-vis-sub" id="vis_status">Pick a character voice &amp; preview scene</div>
+            </div>
+            <div class="el-eq-bars" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+            </div>
+          </div>
+
+          <div class="el-row-inline">
+            <button type="button" class="el-btn el-btn-primary" id="btn_play_scene">▶ Preview Scene</button>
+            <button type="button" class="el-btn el-btn-amber" id="btn_play_all">▶ Play Full Video</button>
+            <button type="button" class="el-btn el-btn-danger" id="btn_stop">⏹ Stop</button>
+            <button type="button" class="el-btn el-btn-ghost" id="btn_export_scene_mp4" style="border-color:#047857;color:#6ee7b7;">⬇ Test Scene MP4</button>
+            <button type="button" class="el-btn" id="btn_export_mp4" style="background:#10b981;color:#052e16;font-weight:700;">⬇ Render &amp; Download Full HD MP4</button>
+          </div>
+        </div>
+
+        <div class="el-progress-box" id="progress_box">
+          <div class="el-progress-top">
+            <span id="progress_text">Working...</span>
+            <span id="progress_pct">0%</span>
+          </div>
+          <div class="el-progress-track"><div class="el-progress-fill" id="progress_fill"></div></div>
+        </div>
+
+        <div class="el-export-done" id="export_done"></div>
+      </section>
     </section>
 
-    <!-- Ordered Scenes Builder -->
-    <section class="card">
-      <h2>
-        <span>Scenes (<span id="scene_count">1</span>) — 1 Image or 3–8s Clip + 1 Dialogue per Scene</span>
-        <div class="toolbar-row">
-          <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;background:#1e293b;padding:6px 10px;border-radius:8px;border:1px solid #334155;" title="Automatically removes bottom-right Gemini / AI watermark cleanly from images before animation">
-            <input type="checkbox" id="auto_clean_ai_mark" checked /> ✂ Auto-Remove Gemini/AI Corner Mark
+    <!-- Full-Width Classic Scenes Builder (Old-Style Easy Scene Adding, Speaker & Voices per Scene) -->
+    <section class="studio-panel scenes-section">
+      <div class="scenes-section-head">
+        <div class="el-editor-title">
+          <strong>Scenes (<span id="scene_count">1</span>)</strong>
+          <span style="font-size:12px;color:#94a3b8;font-weight:400;">— Who is speaking, character voice, background audio &amp; dialogue per scene</span>
+        </div>
+        <div class="el-row-inline">
+          <label class="el-check" style="background:#161d2e;padding:6px 10px;border-radius:8px;border:1px solid rgba(148,163,184,0.16);">
+            <input type="checkbox" id="auto_clean_ai_mark" checked /> ✂ Auto-Remove AI Corner Mark
           </label>
-          <button type="button" class="btn" id="btn_toggle_all_scenes" title="Collapse or expand all scene cards">▸ Collapse All</button>
-          <label class="btn btn-amber" style="cursor:pointer;">
+          <button type="button" class="el-btn el-btn-ghost" id="btn_toggle_all_scenes">▸ Collapse All</button>
+          <label class="el-btn el-btn-amber" style="cursor:pointer;">
             📤 Batch Upload Images / Clips
             <input type="file" id="batch_upload_imgs" multiple accept="image/*,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v" style="display:none;" />
           </label>
-          <button type="button" class="btn btn-primary" id="btn_add_scene" draggable="true" title="Click to add at end, or drag between scenes to insert">+ Add Scene</button>
+          <button type="button" class="el-btn el-btn-primary" id="btn_add_scene" draggable="true">+ Add Scene</button>
         </div>
-      </h2>
-      <div class="scene-list" id="scene_list"></div>
-      <div class="scene-list-footer">
-        <span style="font-size:12px;color:#94a3b8;">💡 Tip: Collapse finished scenes with <strong>▾</strong>, reorder via <strong>⋮⋮</strong> drag handle, or drag <strong>+ Add Scene</strong> between scenes to insert.</span>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-danger" id="btn_reset_all_bottom">🗑 Remove Everything &amp; New Story</button>
-          <button type="button" class="btn btn-amber" id="btn_batch_upload_bottom">📤 Batch Upload More Images / Clips</button>
-          <button type="button" class="btn btn-primary" id="btn_add_scene_bottom" draggable="true" title="Click to add at end, or drag up between scenes to insert">+ Add Scene</button>
+      </div>
+
+      <div class="el-scene-list" id="scene_list"></div>
+
+      <div class="scenes-footer">
+        <span style="font-size:12px;color:#94a3b8;">💡 Tip: Set <strong>Speaker Name</strong> (e.g. Narrator, Viraj, Gudiya), pick any uploaded/built-in voice, or drag <strong>+ Add Scene</strong> between scenes to insert.</span>
+        <div class="el-row-inline">
+          <button type="button" class="el-btn el-btn-danger" id="btn_reset_all_bottom">🗑 Remove Everything &amp; New Story</button>
+          <button type="button" class="el-btn el-btn-amber" id="btn_batch_upload_bottom">📤 Batch Upload More Images / Clips</button>
+          <button type="button" class="el-btn el-btn-primary" id="btn_add_scene_bottom" draggable="true">+ Add Scene</button>
         </div>
       </div>
     </section>
   </main>
 
+  <!-- Optional ElevenLabs API Key Modal -->
+  <div class="el-modal-backdrop" id="settings_modal" style="display:none;">
+    <div class="el-modal">
+      <div class="el-modal-head">
+        <strong>🔑 ElevenLabs API Key (Optional)</strong>
+        <button type="button" class="el-btn el-btn-ghost" id="btn_close_settings">✕</button>
+      </div>
+      <div class="el-modal-body">
+        <p class="el-hint">Uploaded samples use clean `v10_` acoustic voice matching for free. Want 100% original ElevenLabs Viraj / library voices? Paste your ElevenLabs API key and click <strong>Import My ElevenLabs Voices</strong>.</p>
+        <input type="password" id="elevenlabs_api_key" class="el-input" placeholder="sk_..." />
+        <button type="button" class="el-btn el-btn-primary el-btn-full" id="btn_import_elevenlabs">⬇ Import My ElevenLabs Voices</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast_box"></div>
 
-  <script src="/js/audioPlayer.js?v=3"></script>
-  <script src="/js/previewCanvas.js?v=4"></script>
-  <script src="/js/app.js?v=16"></script>
+  <script src="/js/audioPlayer.js?v=8"></script>
+  <script src="/js/previewCanvas.js?v=10"></script>
+  <script src="/js/app.js?v=24"></script>
 </body>
 </html>

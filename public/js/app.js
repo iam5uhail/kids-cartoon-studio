@@ -1,5 +1,6 @@
 (function () {
   const STORAGE_KEY = 'story_video_studio_clean_v1';
+  const VOICE_LIB_STORAGE_KEY = 'kids_cartoon_voice_library_v1';
   const canvas = document.getElementById('previewCanvas');
   const renderer = new window.StoryPreviewRenderer(canvas);
   const audio = new window.AudioPlayerEngine();
@@ -64,6 +65,17 @@
   function renderBgSoundOptionsHtml(selectedId) {
     const groups = ['Nature', 'Crowd', 'Music', 'Mute'];
     const parts = [`<option value="" ${!selectedId ? 'selected' : ''}>🎵 Bg Sound: Follow Story</option>`];
+    const bgLib = voiceLibrary?.background || [];
+    if (bgLib.length) {
+      parts.push(
+        bgLib
+          .map((item) => {
+            const val = `lib:${item.id}`;
+            return `<option value="${esc(val)}" ${val === selectedId ? 'selected' : ''}>🎙️ Bg Collection: ${esc(item.name)}</option>`;
+          })
+          .join('')
+      );
+    }
     groups.forEach((g) => {
       const items = BG_SOUND_OPTIONS.filter((o) => o.group === g);
       if (!items.length) return;
@@ -76,9 +88,26 @@
     return parts.join('<hr />');
   }
 
+  const DEFAULT_MIC_STYLES = [
+    { id: 'cartoon-kid', label: '👧 Cartoon Kid (Gudiya / Cute)' },
+    { id: 'cartoon-boy', label: '🧒 Cartoon Boy (Raju / Lively)' },
+    { id: 'cartoon-girl', label: '🎀 Tiny Cartoon Girl' },
+    { id: 'cartoon-chipmunk', label: '🐿️ Cute Chipmunk / Funny' },
+    { id: 'cartoon-mother', label: '👩 Cartoon Mother / Woman' },
+    { id: 'cartoon-dadi', label: '👵 Cartoon Dadi (Grandmother)' },
+    { id: 'cartoon-man', label: '🧑 Clean Cartoon Man' },
+    { id: 'cartoon-dada', label: '👴 Cartoon Dada (Wise Elder)' },
+    { id: 'cartoon-seth', label: '🧙 Deep Villain / Giant Seth' },
+    { id: 'original', label: '🎙️ Keep Original Natural Voice' }
+  ];
+
   let voices = [];
+  let micStyles = [...DEFAULT_MIC_STYLES];
   let serverlessMode = false;
   let project = null;
+  let voiceLibrary = { background: [], character: [] };
+  const rawMicBlobs = new Map();
+  let libPreviewId = '';
 
   const IDB_NAME = 'kids_cartoon_studio_blobs';
   const IDB_STORE = 'files';
@@ -153,10 +182,436 @@
     return { url, originalUrl: url, blobKey, mediaType, clipDurationSec };
   }
 
+  function computeLineVoiceSig(ln) {
+    if (!ln) return '';
+    if (ln.isMic) return 'mic';
+    if (ln.isCustomVoice) {
+      if (ln.playSampleDirectly) return `direct:${ln.sampleAudioUrl || ln.customVoiceId || ''}`;
+      const p = ln.customVoice?.voiceProfile;
+      return `clone:${ln.customVoiceId || ''}:${p?.baseVoice || ''}:${p?.pitchRatio || ''}:${ln.customVoice?.elevenLabsVoiceId || ''}:${project?.elevenLabsKey ? 'el' : 'fb'}`;
+    }
+    return `preset:${ln.presetId || ''}`;
+  }
+
   function isValidVoiceAudio(ln) {
     if (!ln || !ln.audioUrl) return false;
     if (ln.isMic) return true;
-    return ln.audioUrl.includes('v9_') || ln.audioUrl.startsWith('data:audio/');
+    if (ln.isCustomVoice) {
+      if (ln.playSampleDirectly) return true;
+      const txt = String(ln.text || '').trim();
+      if (!txt) return true;
+      if (!(ln.audioUrl.includes('v10_') || ln.audioUrl.startsWith('data:audio/'))) return false;
+      return ln.audioVoiceSig === computeLineVoiceSig(ln);
+    }
+    if (!(ln.audioUrl.includes('v10_') || ln.audioUrl.includes('v9_') || ln.audioUrl.startsWith('data:audio/'))) return false;
+    return !ln.audioVoiceSig || ln.audioVoiceSig === computeLineVoiceSig(ln);
+  }
+
+  async function requestLineTts(ln) {
+    const resp = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: ln.text.trim(),
+        presetId: ln.presetId,
+        customVoice: ln.isCustomVoice && !ln.playSampleDirectly ? (ln.customVoice || null) : null,
+        elevenLabsKey: project?.elevenLabsKey || ''
+      })
+    });
+    const d = await resp.json();
+    if (!d.success) throw new Error(d.message || 'Voice synthesis failed');
+    ln.audioVoiceSig = computeLineVoiceSig(ln);
+    return d.audioUrl;
+  }
+
+  function inferMicStyleFromPreset(presetId) {
+    const pid = String(presetId || '');
+    if (pid === 'm-seth') return 'cartoon-seth';
+    if (pid === 'c-gudiya') return 'cartoon-kid';
+    if (pid === 'c-boy' || pid.startsWith('c-')) return 'cartoon-boy';
+    if (pid === 'f-dadi') return 'cartoon-dadi';
+    if (pid.startsWith('f-')) return 'cartoon-mother';
+    return 'cartoon-man';
+  }
+
+  function renderMicStyleOptionsHtml(selectedStyle) {
+    const cur = selectedStyle || 'auto';
+    const opts = [`<option value="auto" ${cur === 'auto' ? 'selected' : ''}>🎭 Convert: Match Selected Character</option>`];
+    (micStyles || DEFAULT_MIC_STYLES).forEach((s) => {
+      opts.push(`<option value="${esc(s.id)}" ${s.id === cur ? 'selected' : ''}>${esc(s.label)}</option>`);
+    });
+    return opts.join('');
+  }
+
+  function saveVoiceLibrary() {
+    try { localStorage.setItem(VOICE_LIB_STORAGE_KEY, JSON.stringify(voiceLibrary)); } catch (_) {}
+  }
+
+  function loadVoiceLibraryFromStorage() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(VOICE_LIB_STORAGE_KEY) || 'null');
+      voiceLibrary = {
+        background: Array.isArray(raw?.background) ? raw.background : [],
+        character: Array.isArray(raw?.character) ? raw.character : []
+      };
+    } catch (_) {
+      voiceLibrary = { background: [], character: [] };
+    }
+  }
+
+  function resolveSceneBgAudioUrl(sc) {
+    if (!sc) return '';
+    const bgVal = String(sc.bgSound || '');
+    if (bgVal.startsWith('lib:')) {
+      const id = bgVal.slice(4);
+      const found = (voiceLibrary?.background || []).find((x) => x.id === id);
+      if (found?.url) return found.url;
+    }
+    return sc.bgAudioUrl || '';
+  }
+
+  async function probeAudioDurationClient(url) {
+    try {
+      const buf = await audio.loadBuffer(url);
+      return Number((buf?.duration || 0).toFixed(2));
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  async function uploadToVoiceLibrary(kind, fileList, optionalNameOverride = '') {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return;
+    const isChar = kind === 'character';
+    toast(`Storing ${files.length} unmodified ${isChar ? 'character' : 'background'} audio file(s)...`);
+    const added = [];
+
+    if (serverlessMode) {
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const bk = `${isChar ? 'charlib' : 'bglib'}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        await idbPutBlob(bk, f);
+        const url = URL.createObjectURL(f);
+        const dur = await probeAudioDurationClient(url);
+        let voiceProfile = null;
+        if (isChar) {
+          try {
+            const afd = new FormData();
+            afd.append('audio', f, f.name);
+            const ar = await fetch('/api/analyze-voice', { method: 'POST', body: afd });
+            const ad = await ar.json();
+            if (ad.success && ad.voiceProfile) voiceProfile = { ...ad.voiceProfile, v: 2 };
+          } catch (_) {}
+        }
+        const base = f.name.replace(/\.[^.]+$/, '') || (isChar ? 'Character Voice' : 'Background Audio');
+        const customName = optionalNameOverride && files.length === 1
+          ? optionalNameOverride
+          : (optionalNameOverride ? `${optionalNameOverride} (${i + 1})` : base);
+        added.push({
+          id: bk,
+          name: customName,
+          originalName: f.name,
+          url,
+          blobKey: bk,
+          durationSec: dur,
+          voiceProfile,
+          createdAt: Date.now()
+        });
+      }
+    } else {
+      const fd = new FormData();
+      fd.append('kind', isChar ? 'character' : 'bg');
+      files.forEach((f) => fd.append('files', f));
+      const r = await fetch('/api/upload-raw-audio', { method: 'POST', body: fd });
+      const d = await r.json();
+      if (!d.success) throw new Error(d.message || 'Upload failed');
+      for (let i = 0; i < (d.files || []).length; i++) {
+        const item = d.files[i];
+        const f = files[i];
+        let bk = '';
+        if (f) {
+          bk = `${isChar ? 'charlib' : 'bglib'}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          await idbPutBlob(bk, f).catch(() => {});
+        }
+        const customName = optionalNameOverride && d.files.length === 1
+          ? optionalNameOverride
+          : (optionalNameOverride ? `${optionalNameOverride} (${i + 1})` : item.name);
+        added.push({
+          id: item.id,
+          name: customName,
+          originalName: item.originalName,
+          url: item.url,
+          blobKey: bk,
+          durationSec: item.durationSec || 0,
+          voiceProfile: item.voiceProfile ? { ...item.voiceProfile, v: 2 } : null,
+          createdAt: Date.now()
+        });
+      }
+    }
+
+    const bucket = isChar ? voiceLibrary.character : voiceLibrary.background;
+    bucket.push(...added);
+    saveVoiceLibrary();
+    renderVoiceLibrary();
+    renderSceneCards();
+    toast(`Saved ${added.length} ${isChar ? 'character' : 'background'} item(s)!`);
+  }
+
+  function applyLibraryItemToScene(kind, itemId, targetIdx = selectedSceneIdx) {
+    const indices = targetIdx === 'all'
+      ? project.scenes.map((_, i) => i)
+      : [Number(targetIdx)];
+    const list = kind === 'character' ? (voiceLibrary?.character || []) : (voiceLibrary?.background || []);
+    const item = list.find((x) => x.id === itemId);
+    if (!item || !project?.scenes?.length) return;
+
+    indices.forEach((sIdx) => {
+      const sc = project.scenes[sIdx];
+      if (!sc) return;
+      if (kind === 'background') {
+        sc.bgSound = `lib:${item.id}`;
+        sc.bgAudioUrl = item.url;
+        sc.bgAudioBlobKey = item.blobKey || '';
+        return;
+      }
+      const ln = sc.lines?.[0];
+      if (!ln) return;
+      ln.isCustomVoice = true;
+      ln.isMic = false;
+      ln.playSampleDirectly = false; // Speak EACH scene's own dialogue in this cloned/matched voice
+      ln.customVoiceId = item.id;
+      ln.customVoiceName = item.name;
+      ln.customVoiceBlobKey = item.blobKey || '';
+      ln.customVoice = {
+        name: item.name,
+        voiceProfile: item.voiceProfile || null,
+        elevenLabsVoiceId: item.elevenLabsVoiceId || ''
+      };
+      ln.sampleAudioUrl = item.url;
+      // Clear cached audio if scene has dialogue text so TTS synthesizes that scene's line in this voice
+      ln.audioUrl = String(ln.text || '').trim() ? null : item.url;
+      ln.audioVoiceSig = '';
+      ln.dur = String(ln.text || '').trim() ? null : (item.durationSec || null);
+      if (!ln.speakerLabel) ln.speakerLabel = item.name;
+    });
+
+    saveProject();
+    renderSceneCards();
+    selectScene(selectedSceneIdx);
+    const scopeLabel = targetIdx === 'all' ? 'ALL scenes' : `Scene ${Number(targetIdx) + 1}`;
+    toast(kind === 'background'
+      ? `Background "${item.name}" applied to ${scopeLabel}!`
+      : `Voice "${item.name}" applied to ${scopeLabel} — each scene speaks its dialogue in this voice!`);
+  }
+
+  function renderBuiltinVoiceList() {
+    const el = document.getElementById('builtin_voice_list');
+    if (!el) return;
+    el.innerHTML = voices.map((v) => `
+      <div class="el-lib-card">
+        <div class="el-lib-top">
+          <span class="el-lib-name" title="${esc(v.label)}">${esc(v.label)}</span>
+          <span class="el-lib-tag">${esc(v.group || 'Voice')}</span>
+        </div>
+        <div class="el-lib-meta">
+          <span>Neural Story Voice</span>
+          <div style="display:flex;gap:4px;">
+            <button type="button" class="mini-btn js-builtin-use" data-vid="${esc(v.id)}" style="background:#1e3a8a;color:#fff;">Use Scene ${selectedSceneIdx + 1}</button>
+            <button type="button" class="mini-btn js-builtin-all" data-vid="${esc(v.id)}">All</button>
+          </div>
+        </div>
+      </div>
+    `).join('');
+
+    document.querySelectorAll('.js-builtin-use').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sc = project?.scenes?.[selectedSceneIdx];
+        const ln = sc?.lines?.[0];
+        if (!ln) return;
+        const vid = btn.dataset.vid;
+        const found = voices.find((v) => v.id === vid);
+        ln.presetId = vid;
+        if (found) ln.badgeColor = found.badge || '#6366F1';
+        ln.isCustomVoice = false;
+        ln.isMic = false;
+        ln.playSampleDirectly = false;
+        ln.customVoiceId = '';
+        ln.customVoiceName = '';
+        ln.customVoice = null;
+        ln.audioUrl = null;
+        ln.dur = null;
+        saveProject();
+        renderSceneCards();
+        selectScene(selectedSceneIdx);
+        toast(`Applied ${found?.label || vid} to Scene ${selectedSceneIdx + 1}.`);
+      });
+    });
+
+    document.querySelectorAll('.js-builtin-all').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const vid = btn.dataset.vid;
+        const found = voices.find((v) => v.id === vid);
+        (project?.scenes || []).forEach((sc) => {
+          const ln = sc.lines?.[0];
+          if (!ln) return;
+          ln.presetId = vid;
+          if (found) ln.badgeColor = found.badge || '#6366F1';
+          ln.isCustomVoice = false;
+          ln.isMic = false;
+          ln.playSampleDirectly = false;
+          ln.customVoiceId = '';
+          ln.customVoiceName = '';
+          ln.customVoice = null;
+          ln.audioUrl = null;
+          ln.dur = null;
+        });
+        saveProject();
+        renderSceneCards();
+        selectScene(selectedSceneIdx);
+        toast(`Applied ${found?.label || vid} to ALL scenes.`);
+      });
+    });
+  }
+
+  function renderVoiceLibrary() {
+    const bgEl = document.getElementById('bg_lib_list');
+    const charEl = document.getElementById('char_lib_list');
+    renderBuiltinVoiceList();
+    if (!bgEl || !charEl) return;
+
+    const renderList = (el, items, kind) => {
+      if (!items.length) {
+        el.innerHTML = `<div class="el-lib-empty">${kind === 'background'
+          ? 'No background audio yet. Upload birds, river, fire, crowd, or music clips above.'
+          : 'No custom voices yet. Upload an ElevenLabs sample or record your voice above.'}</div>`;
+        return;
+      }
+      el.innerHTML = items.map((item) => {
+        const previewKey = `${kind}:${item.id}`;
+        const isPrev = libPreviewId === previewKey;
+        const durTxt = item.durationSec ? `${Number(item.durationSec).toFixed(1)}s` : 'Sample';
+        const tag = kind === 'character'
+          ? (item.elevenLabsVoiceId ? 'ElevenLabs API' : (item.voiceProfile?.tag || 'Auto Match'))
+          : 'Unchanged Audio';
+        const regVal = item.regOverride || 'auto';
+        const regSelectHtml = kind === 'character' ? `
+          <select class="el-select js-lib-reg" data-id="${esc(item.id)}" style="width:auto;padding:2px 6px;font-size:10.5px;" title="Voice tone override if needed">
+            <option value="auto" ${regVal === 'auto' ? 'selected' : ''}>Tone: Auto</option>
+            <option value="male" ${regVal === 'male' ? 'selected' : ''}>Tone: Male</option>
+            <option value="deep" ${regVal === 'deep' ? 'selected' : ''}>Tone: Deep Male</option>
+            <option value="female" ${regVal === 'female' ? 'selected' : ''}>Tone: Female</option>
+            <option value="kid" ${regVal === 'kid' ? 'selected' : ''}>Tone: Child</option>
+          </select>` : '';
+        return `
+          <div class="el-lib-card" data-kind="${kind}" data-id="${esc(item.id)}">
+            <div class="el-lib-top">
+              <span class="el-lib-name" title="${esc(item.name)}">${esc(item.name)}</span>
+              <span class="el-lib-tag">${esc(tag)}</span>
+            </div>
+            <div class="el-lib-meta">
+              <span>${durTxt}</span>
+              ${regSelectHtml}
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                <button type="button" class="mini-btn js-lib-play" data-kind="${kind}" data-id="${esc(item.id)}" style="background:${isPrev ? '#b91c1c' : '#1e3a8a'};color:#fff;">${isPrev ? '⏹' : '▶'}</button>
+                <button type="button" class="mini-btn js-lib-apply" data-kind="${kind}" data-id="${esc(item.id)}" style="background:#065f46;color:#d1fae5;">Scene ${selectedSceneIdx + 1}</button>
+                <button type="button" class="mini-btn js-lib-apply-all" data-kind="${kind}" data-id="${esc(item.id)}" title="Apply to every scene in story">All</button>
+                <button type="button" class="mini-btn js-lib-del" data-kind="${kind}" data-id="${esc(item.id)}" style="color:#fca5a5;">✕</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    };
+
+    renderList(bgEl, voiceLibrary?.background || [], 'background');
+    renderList(charEl, voiceLibrary?.character || [], 'character');
+
+    document.querySelectorAll('.js-lib-reg').forEach((sel) => {
+      sel.addEventListener('change', async (e) => {
+        const id = e.target.dataset.id;
+        const val = e.target.value;
+        const item = (voiceLibrary.character || []).find((x) => x.id === id);
+        if (!item) return;
+        item.regOverride = val;
+        if (val === 'male') {
+          item.voiceProfile = { v: 2, f0Hz: 130, baseVoice: 'hi-IN-MadhurNeural', pitchRatio: 1.04, bassDb: 3.0, trebleDb: -0.5, formant: 'preserved', tag: 'Male Narrator' };
+        } else if (val === 'deep') {
+          item.voiceProfile = { v: 2, f0Hz: 95, baseVoice: 'hi-IN-MadhurNeural', pitchRatio: 0.82, bassDb: 4.0, trebleDb: -1.5, formant: 'shifted', tag: 'Deep Male' };
+        } else if (val === 'female') {
+          item.voiceProfile = { v: 2, f0Hz: 205, baseVoice: 'hi-IN-SwaraNeural', pitchRatio: 1.0, bassDb: 1.5, trebleDb: -0.5, formant: 'preserved', tag: 'Female Voice' };
+        } else if (val === 'kid') {
+          item.voiceProfile = { v: 2, f0Hz: 275, baseVoice: 'hi-IN-SwaraNeural', pitchRatio: 1.24, bassDb: 1.2, trebleDb: 1.0, formant: 'shifted', tag: 'Cartoon Kid' };
+        } else if (item.url) {
+          try {
+            const ar = await fetch('/api/analyze-voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ audioUrl: item.url }) });
+            const ad = await ar.json();
+            if (ad.success && ad.voiceProfile) item.voiceProfile = { ...ad.voiceProfile, v: 2 };
+          } catch (_) {}
+        }
+        // Sync updated profile across all scenes using this voice and clear stale audioUrl
+        (project?.scenes || []).forEach((sc) => {
+          const ln = sc.lines?.[0];
+          if (ln?.isCustomVoice && ln.customVoiceId === id) {
+            ln.customVoice = { name: item.name, voiceProfile: item.voiceProfile, elevenLabsVoiceId: item.elevenLabsVoiceId || '' };
+            if (!ln.playSampleDirectly) { ln.audioUrl = null; ln.audioVoiceSig = ''; ln.dur = null; }
+          }
+        });
+        saveVoiceLibrary();
+        saveProject();
+        renderVoiceLibrary();
+        renderSceneCards();
+        toast(`Updated "${item.name}" tone (${item.voiceProfile?.tag || val}).`);
+      });
+    });
+
+    document.querySelectorAll('.js-lib-play').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const kind = btn.dataset.kind;
+        const id = btn.dataset.id;
+        const pKey = `${kind}:${id}`;
+        if (libPreviewId === pKey) {
+          audio.stopVoice();
+          libPreviewId = '';
+          renderVoiceLibrary();
+          return;
+        }
+        const list = kind === 'character' ? voiceLibrary.character : voiceLibrary.background;
+        const item = list.find((x) => x.id === id);
+        if (!item?.url) return;
+        await audio.ensureContext();
+        libPreviewId = pKey;
+        renderVoiceLibrary();
+        await audio.playUrl(item.url);
+        if (libPreviewId === pKey) {
+          libPreviewId = '';
+          renderVoiceLibrary();
+        }
+      });
+    });
+
+    document.querySelectorAll('.js-lib-apply').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        applyLibraryItemToScene(btn.dataset.kind, btn.dataset.id, selectedSceneIdx);
+      });
+    });
+
+    document.querySelectorAll('.js-lib-apply-all').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        applyLibraryItemToScene(btn.dataset.kind, btn.dataset.id, 'all');
+      });
+    });
+
+    document.querySelectorAll('.js-lib-del').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const kind = btn.dataset.kind;
+        const id = btn.dataset.id;
+        const key = kind === 'character' ? 'character' : 'background';
+        voiceLibrary[key] = (voiceLibrary[key] || []).filter((x) => x.id !== id);
+        saveVoiceLibrary();
+        renderVoiceLibrary();
+        renderSceneCards();
+      });
+    });
   }
   let selectedSceneIdx = 0;
   let selectedLineIdx = 0;
@@ -179,6 +634,7 @@
 
   let activeRec = null;
   let recKey = '';
+  let libActiveRec = null;
 
   function esc(s) {
     return String(s || '')
@@ -265,22 +721,33 @@
     return pid;
   }
 
-  function renderVoiceOptionsHtml(selectedId) {
+  function renderVoiceOptionsHtml(selectedId, customVoiceId = '') {
     const groups = ['Female', 'Male', 'Child'];
     const parts = [];
+    const charLib = voiceLibrary?.character || [];
+    if (charLib.length) {
+      parts.push(
+        charLib
+          .map((c) => {
+            const val = `charlib:${c.id}`;
+            return `<option value="${esc(val)}" ${customVoiceId === c.id ? 'selected' : ''}>🎭 Stored (Unchanged): ${esc(c.name)}</option>`;
+          })
+          .join('')
+      );
+    }
     groups.forEach((key) => {
       const items = voices.filter((v) => (v.group || 'Other') === key);
       if (!items.length) return;
       parts.push(
         items
-          .map((v) => `<option value="${esc(v.id)}" ${v.id === selectedId ? 'selected' : ''}>${esc(v.label)}</option>`)
+          .map((v) => `<option value="${esc(v.id)}" ${!customVoiceId && v.id === selectedId ? 'selected' : ''}>${esc(v.label)}</option>`)
           .join('')
       );
     });
     const ungrouped = voices.filter((v) => !groups.includes(v.group || 'Other'));
     if (ungrouped.length) {
       parts.push(
-        ungrouped.map((v) => `<option value="${esc(v.id)}" ${v.id === selectedId ? 'selected' : ''}>${esc(v.label)}</option>`).join('')
+        ungrouped.map((v) => `<option value="${esc(v.id)}" ${!customVoiceId && v.id === selectedId ? 'selected' : ''}>${esc(v.label)}</option>`).join('')
       );
     }
     return parts.join('<hr />');
@@ -294,8 +761,10 @@
     const aiCleaned = Boolean(sc.aiCleaned ?? firstImg?.aiCleaned);
     const firstLine = (Array.isArray(sc.lines) && sc.lines.length ? sc.lines[0] : null) || {};
     const isMic = Boolean(firstLine.isMic);
+    const isCustomVoice = Boolean(firstLine.isCustomVoice);
     const rawAud = firstLine.audioUrl || null;
-    const validAud = (isMic || (rawAud && (rawAud.includes('v9_') || rawAud.startsWith('data:audio/')))) ? rawAud : null;
+    const playSampleDirectly = Boolean(firstLine.playSampleDirectly);
+    const validAud = (isMic || (isCustomVoice && playSampleDirectly) || (rawAud && (rawAud.includes('v10_') || rawAud.includes('v9_') || rawAud.startsWith('data:audio/')))) ? rawAud : null;
     const pid = mapPresetId(firstLine.presetId);
     const foundVoice = voices.find((v) => v.id === pid);
     return {
@@ -305,7 +774,12 @@
       blobKey: sc.blobKey || '',
       mediaType: sc.mediaType || (isVideoUrl(imageUrl) ? 'video' : 'image'),
       clipDur: Number(sc.clipDur) || 0,
+      clipSpeed: sc.clipSpeed || 'auto',
+      clipMode: sc.clipMode || 'boomerang',
       bgSound: sc.bgSound || '',
+      bgAudioUrl: sc.bgAudioUrl || '',
+      bgAudioBlobKey: sc.bgAudioBlobKey || '',
+      bgVolume: sc.bgVolume != null ? Math.max(0, Math.min(2.5, Number(sc.bgVolume))) : 1.2,
       aiCleaned,
       cleanMode: sc.cleanMode || '',
       collapsed: Boolean(sc.collapsed),
@@ -319,7 +793,16 @@
           badgeColor: foundVoice?.badge || firstLine.badgeColor || '#6366F1',
           text: firstLine.text || '',
           audioUrl: validAud,
+          audioVoiceSig: firstLine.audioVoiceSig || '',
           micBlobKey: firstLine.micBlobKey || '',
+          micStyle: firstLine.micStyle || 'auto',
+          isCustomVoice,
+          playSampleDirectly,
+          customVoiceId: firstLine.customVoiceId || '',
+          customVoiceName: firstLine.customVoiceName || '',
+          customVoiceBlobKey: firstLine.customVoiceBlobKey || '',
+          customVoice: firstLine.customVoice || null,
+          sampleAudioUrl: firstLine.sampleAudioUrl || '',
           dur: validAud ? (firstLine.dur || null) : null,
           isMic
         }
@@ -352,6 +835,7 @@
       mediaType: isVid ? 'video' : 'image',
       clipDur: 0,
       bgSound: '',
+      bgVolume: 1.2,
       aiCleaned: false,
       collapsed: false,
       animation: isVid ? 'static' : anim,
@@ -376,9 +860,12 @@
       aspectRatio: '16:9',
       zoomMode: 'normal',
       musicMood: 'happy-playful',
-      musicVolume: 0.18,
+      musicVolume: 0.80,
+      duckBgUnderSpeech: false,
       customMusicUrl: null,
       showSubtitles: true,
+      showSubtitlesOnClips: false,
+      elevenLabsKey: '',
       watermark: {
         text: '',
         logoUrl: '',
@@ -400,13 +887,25 @@
     document.getElementById('story_title').value = project.title || '';
     document.getElementById('show_title_banner').checked = Boolean(project.showTitleBanner);
     document.getElementById('aspect_ratio').value = project.aspectRatio || '16:9';
+    const cvEl = document.getElementById('previewCanvas');
+    if (cvEl) cvEl.style.aspectRatio = (project.aspectRatio || '16:9').replace(':', ' / ');
     const zm = document.getElementById('zoom_mode');
     if (zm) zm.value = project.zoomMode === 'close' ? 'close' : 'normal';
     document.getElementById('music_mood').value = project.musicMood || 'happy-playful';
-    const volPct = Math.round((project.musicVolume ?? 0.18) * 100);
+    const volPct = Math.round(Math.max(0, Math.min(2.0, project.musicVolume ?? 0.80)) * 100);
     document.getElementById('music_vol').value = volPct;
     document.getElementById('music_vol_lbl').textContent = volPct + '%';
+    const stVolEl = document.getElementById('music_vol_stage');
+    const stVolLbl = document.getElementById('music_vol_stage_lbl');
+    if (stVolEl) stVolEl.value = volPct;
+    if (stVolLbl) stVolLbl.textContent = volPct + '%';
+    const duckEl = document.getElementById('duck_bg_under_speech');
+    if (duckEl) duckEl.checked = Boolean(project.duckBgUnderSpeech);
     document.getElementById('show_subtitles').checked = project.showSubtitles !== false;
+    const clipSubEl = document.getElementById('show_subtitles_clips');
+    if (clipSubEl) clipSubEl.checked = Boolean(project.showSubtitlesOnClips);
+    const elKeyInp = document.getElementById('elevenlabs_api_key');
+    if (elKeyInp) elKeyInp.value = project.elevenLabsKey || '';
 
     const wm = project.watermark || {};
     document.getElementById('wm_text').value = wm.text || '';
@@ -428,7 +927,8 @@
       clearBtn.style.display = 'none';
     }
     renderer.setRatio(project.aspectRatio || '16:9');
-    audio.setMusicVolume(project.musicVolume ?? 0.18);
+    audio.setDuckUnderVoice(Boolean(project.duckBgUnderSpeech));
+    audio.setMusicVolume(project.musicVolume ?? 0.80);
   }
 
   function selectScene(sIdx) {
@@ -463,6 +963,61 @@
     document.querySelectorAll('.line-row').forEach((r) => {
       r.classList.toggle('speaking', Number(r.dataset.sidx) === selectedSceneIdx);
     });
+    document.querySelectorAll('.js-lib-apply').forEach((b) => {
+      b.textContent = `Scene ${selectedSceneIdx + 1}`;
+    });
+    document.querySelectorAll('.js-builtin-use').forEach((b) => {
+      b.textContent = `Use Scene ${selectedSceneIdx + 1}`;
+    });
+  }
+
+  function updateStudioVisualizer({ isSpeaking = false, isRecording = false, sc = null, ln = null } = {}) {
+    const card = document.getElementById('studio_visualizer');
+    const av = document.getElementById('vis_avatar');
+    const spk = document.getElementById('vis_speaker');
+    const st = document.getElementById('vis_status');
+    if (!card || !av || !spk || !st) return;
+
+    const previewActive = Boolean(libPreviewId);
+    card.classList.toggle('is-recording', Boolean(isRecording));
+    card.classList.toggle('is-active', !isRecording && Boolean(isSpeaking || previewActive));
+
+    if (isRecording) {
+      av.textContent = '🔴';
+      spk.textContent = 'Recording Cartoon Voice...';
+      st.textContent = `Speak into microphone — click Stop when finished`;
+      return;
+    }
+
+    const vObj = voices.find((v) => v.id === ln?.presetId);
+    const activeName = (ln?.speakerLabel || '').trim()
+      || (ln?.isCustomVoice ? ln.customVoiceName : '')
+      || vObj?.label
+      || `Scene ${selectedSceneIdx + 1}`;
+
+    if (isSpeaking || previewActive) {
+      av.textContent = ln?.isCustomVoice ? '🎭' : '🗣️';
+      spk.textContent = previewActive ? 'Previewing Library Audio...' : activeName;
+      st.textContent = previewActive
+        ? 'Playing sample from library'
+        : `Speaking Scene ${selectedSceneIdx + 1} Dialogue`;
+      return;
+    }
+
+    av.textContent = ln?.isCustomVoice ? '🎭' : (ln?.isMic ? '🎤' : '🎙️');
+    spk.textContent = activeName;
+    if (ln?.isCustomVoice) {
+      const tag = ln.customVoice?.voiceProfile?.tag || 'Matched Voice';
+      st.textContent = ln.playSampleDirectly
+        ? `Playing exact uploaded clip (${ln.customVoiceName})`
+        : `Cloned Voice (${tag}) — speaks Scene ${selectedSceneIdx + 1} dialogue`;
+    } else if (ln?.isMic) {
+      st.textContent = `Recorded voice attached to Scene ${selectedSceneIdx + 1}`;
+    } else {
+      st.textContent = sc?.bgSound && sc.bgSound !== 'none'
+        ? `Bg: ${sc.bgSound.startsWith('lib:') ? 'Custom Collection Audio' : sc.bgSound}`
+        : `Ready to preview Scene ${selectedSceneIdx + 1}`;
+    }
   }
 
   let lastSubImgUrl = '';
@@ -503,12 +1058,17 @@
       lastSubImgUrl = activeUrl;
 
       let subText = ln.text || '';
+      let isSpeaking = false;
       if (isSceneAnimating && activeSceneTimeline?.lineTimes?.[0]) {
         const t0 = activeSceneTimeline.lineTimes[0];
         if (sceneTime > t0.voiceEndRel + 0.38) subText = '';
+        isSpeaking = t0.voiceEndRel > 0 && sceneTime <= t0.voiceEndRel;
       }
 
-      renderer.syncVideoPlayback(activeUrl, prevUrl, isSceneAnimating, curSlotDur, sc.clipDur || 0);
+      const isClipFrame = sc.mediaType === 'video' || isVideoUrl(activeUrl);
+      updateStudioVisualizer({ isSpeaking, isRecording: Boolean(activeRec || libActiveRec), sc, ln });
+
+      renderer.syncVideoPlayback(activeUrl, prevUrl, isSceneAnimating, curSlotDur, sc.clipDur || 0, sc.clipSpeed || 'auto', sc.clipMode || 'boomerang', sceneTime);
       renderer.renderFrame({
         imageUrl: activeUrl,
         anim: sc.animation || 'ken-burns',
@@ -526,6 +1086,8 @@
         isFirstScene: selectedSceneIdx === 0,
         sceneTime,
         showSubtitles: project.showSubtitles !== false,
+        showSubtitlesOnClips: Boolean(project.showSubtitlesOnClips),
+        isClip: isClipFrame,
         subtitleText: subText,
         speakerLabel: ln.speakerLabel || '',
         badgeColor: ln.badgeColor || '#6366F1'
@@ -576,11 +1138,11 @@
             <span class="scene-summary-text js-head-title" data-sidx="${sIdx}" style="cursor:pointer;">${esc(snippet)}</span>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            <button type="button" class="btn btn-primary js-preview-sc" data-sidx="${sIdx}" style="padding:5px 11px;font-size:12px;">▶ Preview Scene</button>
-            <button type="button" class="mini-btn js-export-sc" data-sidx="${sIdx}" style="background:#065f46;color:#d1fae5;" title="Render and download only Scene ${sIdx + 1} to test video & voice">⬇ Test MP4</button>
+            <button type="button" class="el-btn el-btn-primary js-preview-sc" data-sidx="${sIdx}" style="padding:5px 10px;font-size:11.5px;">▶ Preview</button>
+            <button type="button" class="mini-btn js-export-sc" data-sidx="${sIdx}" style="background:#065f46;color:#d1fae5;" title="Render and download only Scene ${sIdx + 1}">⬇ Test MP4</button>
             <button type="button" class="mini-btn js-move-sc" data-dir="-1" data-sidx="${sIdx}">↑</button>
             <button type="button" class="mini-btn js-move-sc" data-dir="1" data-sidx="${sIdx}">↓</button>
-            <button type="button" class="mini-btn js-del-sc" data-sidx="${sIdx}" style="color:#fca5a5;">✕ Delete</button>
+            <button type="button" class="mini-btn js-del-sc" data-sidx="${sIdx}" style="color:#fca5a5;">✕</button>
           </div>
         </div>
 
@@ -604,6 +1166,23 @@
                 <button type="button" class="mini-btn js-clear-img" data-sidx="${sIdx}" style="color:#fca5a5;">🗑 Remove</button>
               </div>
             ` : ''}
+            ${isClip ? `
+              <select class="js-clip-speed" data-sidx="${sIdx}" style="padding:5px 8px;font-size:11.5px;" title="Video clip playback speed (smooth frame-blending)">
+                <option value="auto" ${(sc.clipSpeed || 'auto') === 'auto' ? 'selected' : ''}>⚡ Speed: Auto Fit (0.68×–1×)</option>
+                <option value="1" ${String(sc.clipSpeed) === '1' ? 'selected' : ''}>▶ Speed: 1.0× Normal</option>
+                <option value="0.85" ${String(sc.clipSpeed) === '0.85' ? 'selected' : ''}>🐢 Speed: 0.85× Gentle Slow</option>
+                <option value="0.7" ${String(sc.clipSpeed) === '0.7' ? 'selected' : ''}>🐢 Speed: 0.70× Cinematic Slow</option>
+                <option value="0.55" ${String(sc.clipSpeed) === '0.55' ? 'selected' : ''}>🌙 Speed: 0.55× Smooth Slow-Mo</option>
+                <option value="1.25" ${String(sc.clipSpeed) === '1.25' ? 'selected' : ''}>⏩ Speed: 1.25× Fast</option>
+              </select>
+              <select class="js-clip-mode" data-sidx="${sIdx}" style="padding:5px 8px;font-size:11.5px;" title="Behavior if dialogue is longer than clip">
+                <option value="delay-play" ${sc.clipMode === 'delay-play' ? 'selected' : ''}>⏳ Hold 1st Frame → Play Clip Once at End</option>
+                <option value="hold" ${sc.clipMode === 'hold' ? 'selected' : ''}>▶ Play Once First → Hold Last Frame</option>
+                <option value="boomerang" ${(sc.clipMode || 'boomerang') === 'boomerang' ? 'selected' : ''}>🔁 Boomerang (Forward ⇄ Back)</option>
+                <option value="loop" ${sc.clipMode === 'loop' ? 'selected' : ''}>🔄 Repeat Loop</option>
+              </select>
+              <button type="button" class="mini-btn js-split-still" data-sidx="${sIdx}" style="background:#1e3a8a;color:#dbeafe;padding:5px 8px;justify-content:center;" title="Create a still image scene from Frame 1 for Narrator BEFORE this clip runs">📸 Add Narrator Still Before Clip</button>
+            ` : ''}
             <select class="js-anim" data-sidx="${sIdx}" style="padding:6px 8px;font-size:12px;">
               ${ANIM_OPTIONS.map((a) => `<option value="${a.id}" ${a.id === sc.animation ? 'selected' : ''}>${esc(a.label)}</option>`).join('')}
             </select>
@@ -613,23 +1192,49 @@
             <select class="js-trans" data-sidx="${sIdx}" style="padding:5px 8px;font-size:11.5px;">
               ${TRANS_OPTIONS.map((t) => `<option value="${t.id}" ${t.id === sc.transition ? 'selected' : ''}>Transition: ${esc(t.label)}</option>`).join('')}
             </select>
-            <select class="js-scene-bg" data-sidx="${sIdx}" style="padding:5px 8px;font-size:11.5px;" title="Optional scene background sound override">
+            <select class="js-scene-bg" data-sidx="${sIdx}" style="padding:5px 8px;font-size:11.5px;" title="Scene background sound or uploaded Background Voice Collection clip">
               ${renderBgSoundOptionsHtml(sc.bgSound || '')}
             </select>
+            <div style="display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:6px;background:rgba(15,23,42,0.75);border:1px solid rgba(56,189,248,0.22);">
+              <span style="font-size:10.5px;color:#7dd3fc;font-weight:700;white-space:nowrap;">🔊 Bg</span>
+              <input type="range" class="js-scene-bg-vol" data-sidx="${sIdx}" min="0" max="250" value="${Math.round(Math.max(0, Math.min(2.5, Number(sc.bgVolume ?? 1.2))) * 100)}" style="flex:1;min-width:60px;accent-color:#38bdf8;" title="Adjust Scene ${sIdx + 1} background volume (0–250%)" />
+              <strong class="js-scene-bg-vol-lbl" data-sidx="${sIdx}" style="font-size:10.5px;color:#e0f2fe;min-width:34px;text-align:right;">${Math.round(Math.max(0, Math.min(2.5, Number(sc.bgVolume ?? 1.2))) * 100)}%</strong>
+            </div>
           </div>
 
           <div class="scene-right-col">
             <div class="line-row ${sIdx === selectedSceneIdx ? 'speaking' : ''}" data-sidx="${sIdx}" data-lidx="0">
               <div class="line-top">
-                <select class="js-voice" data-sidx="${sIdx}" style="width:auto;max-width:295px;padding:4px 8px;font-size:11.5px;">
-                  ${renderVoiceOptionsHtml(ln.presetId)}
+                <div class="speaker-field-wrap">
+                  <span class="speaker-field-lbl">Speaking as:</span>
+                  <input type="text" class="js-spk-label" data-sidx="${sIdx}" value="${esc(ln.speakerLabel || '')}" placeholder="Narrator / Viraj / Gudiya..." style="width:165px;padding:5px 8px;font-size:12px;" />
+                </div>
+                <select class="js-voice" data-sidx="${sIdx}" style="width:auto;max-width:295px;padding:5px 8px;font-size:12px;">
+                  ${renderVoiceOptionsHtml(ln.presetId, ln.isCustomVoice ? ln.customVoiceId : '')}
                 </select>
-                <input type="text" class="js-spk-label" data-sidx="${sIdx}" value="${esc(ln.speakerLabel || '')}" placeholder="Speaker label (optional)" style="width:145px;padding:4px 8px;font-size:11.5px;" />
-                <button type="button" class="mini-btn js-test-line" data-sidx="${sIdx}" style="background:#1e3a8a;color:#fff;">▶ Voice</button>
-                <button type="button" class="mini-btn js-rec-line" data-sidx="${sIdx}" style="background:${isRec ? '#b91c1c' : '#78350f'};color:#fde68a;">${isRec ? '⏹ Stop' : '🎤 Mic'}</button>
-                ${ln.audioUrl ? '<span style="font-size:10.5px;color:#34d399;font-weight:700;">✓ Ready</span>' : ''}
+                <button type="button" class="mini-btn js-test-line" data-sidx="${sIdx}" style="background:#1e3a8a;color:#fff;padding:5px 10px;">▶ Voice</button>
+                ${isValidVoiceAudio(ln) ? '<span style="font-size:10.5px;color:#34d399;font-weight:700;">✓ Ready</span>' : ''}
               </div>
-              <textarea class="js-dialogue" data-sidx="${sIdx}" rows="4" placeholder="Write dialogue spoken while Scene ${sIdx + 1} image is shown...">${esc(ln.text || '')}</textarea>
+              <div class="mic-bar">
+                <select class="js-mic-style" data-sidx="${sIdx}" style="width:auto;max-width:215px;padding:4px 8px;font-size:11px;" title="Choose cartoon character style when recording">
+                  ${renderMicStyleOptionsHtml(ln.micStyle || 'auto')}
+                </select>
+                <button type="button" class="mini-btn js-rec-line" data-sidx="${sIdx}" style="background:${isRec ? '#b91c1c' : '#78350f'};color:#fde68a;">${isRec ? '⏹ Stop Rec' : '🎤 Record Cartoon'}</button>
+                ${rawMicBlobs.has(sc.id) ? `<button type="button" class="mini-btn js-reconvert-mic" data-sidx="${sIdx}" title="Re-convert last mic take into selected cartoon character">🔄 Re-convert</button>` : ''}
+                ${(ln.isMic && ln.audioUrl) ? `<button type="button" class="mini-btn js-save-char-lib" data-sidx="${sIdx}" style="background:#065f46;color:#d1fae5;" title="Save voice profile to Voices tab so ALL scenes speak in this voice">💾 Save Voice Profile</button>` : ''}
+                ${ln.isCustomVoice ? `
+                  <button type="button" class="mini-btn js-toggle-sample-mode" data-sidx="${sIdx}" style="background:${ln.playSampleDirectly ? '#78350f' : '#1e3a8a'};color:#e0e7ff;" title="Toggle between speaking this scene dialogue in cloned voice vs playing raw uploaded clip">
+                    ${ln.playSampleDirectly ? '🎧 Mode: Direct Clip' : '🗣️ Mode: Cloned Dialogue'}
+                  </button>
+                ` : ''}
+                ${((ln.isMic || ln.isCustomVoice) && (ln.audioUrl || ln.customVoiceName)) ? `
+                  <span class="voice-source-badge" style="background:${ln.isCustomVoice ? '#1e3a8a' : '#7c2d12'};color:#fde68a;">
+                    ${ln.isCustomVoice ? `🎭 ${esc(ln.customVoiceName || 'Custom Voice')}` : `🎤 Mic (${esc(ln.micStyle && ln.micStyle !== 'auto' ? ln.micStyle : inferMicStyleFromPreset(ln.presetId))})`}
+                  </span>
+                  <button type="button" class="mini-btn js-clear-line-audio" data-sidx="${sIdx}" style="color:#fca5a5;" title="Detach custom voice / recording and revert to AI preset">✕</button>
+                ` : ''}
+              </div>
+              <textarea class="js-dialogue" data-sidx="${sIdx}" rows="4" placeholder="Write dialogue / subtitles spoken while Scene ${sIdx + 1} is shown...">${esc(ln.text || '')}</textarea>
             </div>
           </div>
         </div>
@@ -864,6 +1469,75 @@
       });
     });
 
+    document.querySelectorAll('.js-clip-speed').forEach((el) => {
+      el.addEventListener('change', (e) => {
+        const sIdx = Number(e.target.dataset.sidx);
+        project.scenes[sIdx].clipSpeed = e.target.value;
+        saveProject();
+      });
+    });
+
+    document.querySelectorAll('.js-clip-mode').forEach((el) => {
+      el.addEventListener('change', (e) => {
+        const sIdx = Number(e.target.dataset.sidx);
+        project.scenes[sIdx].clipMode = e.target.value;
+        saveProject();
+      });
+    });
+
+    document.querySelectorAll('.js-split-still').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const sIdx = Number(btn.dataset.sidx);
+        const clipSc = project.scenes[sIdx];
+        if (!clipSc?.imageUrl) return;
+        toast('Extracting Frame 1 still scene for Narrator...');
+        try {
+          let imgUrl = '';
+          let blobKey = '';
+          if (!serverlessMode && String(clipSc.imageUrl).startsWith('/uploads/')) {
+            const r = await fetch('/api/extract-first-frame', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ videoUrl: clipSc.imageUrl })
+            });
+            const d = await r.json();
+            if (!d.success) throw new Error(d.message || 'Frame extract failed');
+            imgUrl = d.url;
+          } else {
+            const vid = renderer.getImage(clipSc.imageUrl);
+            if (!vid || !vid.videoWidth) throw new Error('Video still loading — click Preview once first.');
+            const c = document.createElement('canvas');
+            c.width = vid.videoWidth;
+            c.height = vid.videoHeight;
+            c.getContext('2d').drawImage(vid, 0, 0, c.width, c.height);
+            const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.92));
+            const stored = await storeLocalMediaFile(new File([blob], `still_${Date.now()}.jpg`, { type: 'image/jpeg' }));
+            imgUrl = stored.url;
+            blobKey = stored.blobKey;
+          }
+
+          const stillSc = emptyScene(imgUrl, 'ken-burns');
+          stillSc.originalUrl = imgUrl;
+          stillSc.blobKey = blobKey;
+          stillSc.bgSound = clipSc.bgSound || '';
+          stillSc.bgAudioUrl = clipSc.bgAudioUrl || '';
+          stillSc.bgAudioBlobKey = clipSc.bgAudioBlobKey || '';
+          stillSc.lines[0].speakerLabel = 'Narrator';
+          clipSc.clipMode = 'hold';
+          clipSc.clipSpeed = '1';
+
+          project.scenes.splice(sIdx, 0, stillSc);
+          await renderer.preloadUrls([imgUrl]);
+          saveProject();
+          renderSceneCards();
+          selectScene(sIdx);
+          toast(`Added Still Image Scene ${sIdx + 1} for Narrator! Clip runs once in Scene ${sIdx + 2}.`);
+        } catch (err) {
+          toast('Could not extract still frame: ' + err.message, 4500);
+        }
+      });
+    });
+
     document.querySelectorAll('.js-anim').forEach((el) => {
       el.addEventListener('change', (e) => {
         const sIdx = Number(e.target.dataset.sidx);
@@ -891,7 +1565,32 @@
 
     document.querySelectorAll('.js-scene-bg').forEach((el) => {
       el.addEventListener('change', (e) => {
-        project.scenes[Number(e.target.dataset.sidx)].bgSound = e.target.value;
+        const sIdx = Number(e.target.dataset.sidx);
+        const sc = project.scenes[sIdx];
+        const val = e.target.value;
+        sc.bgSound = val;
+        if (String(val).startsWith('lib:')) {
+          const item = (voiceLibrary?.background || []).find((x) => x.id === val.slice(4));
+          sc.bgAudioUrl = item?.url || '';
+          sc.bgAudioBlobKey = item?.blobKey || '';
+        } else {
+          sc.bgAudioUrl = '';
+          sc.bgAudioBlobKey = '';
+        }
+        saveProject();
+      });
+    });
+
+    document.querySelectorAll('.js-scene-bg-vol').forEach((el) => {
+      el.addEventListener('input', (e) => {
+        const sIdx = Number(e.target.dataset.sidx);
+        const sc = project.scenes[sIdx];
+        if (!sc) return;
+        const pct = Number(e.target.value);
+        sc.bgVolume = Math.max(0, Math.min(2.5, pct / 100));
+        const lbl = document.querySelector(`.js-scene-bg-vol-lbl[data-sidx="${sIdx}"]`);
+        if (lbl) lbl.textContent = pct + '%';
+        if (sIdx === selectedSceneIdx) audio.setSceneBgVolume(sc.bgVolume);
         saveProject();
       });
     });
@@ -930,13 +1629,138 @@
     document.querySelectorAll('.js-voice').forEach((el) => {
       el.addEventListener('change', (e) => {
         const sIdx = Number(e.target.dataset.sidx);
+        const sc = project.scenes[sIdx];
+        const ln = sc.lines[0];
+        const val = e.target.value;
+        if (String(val).startsWith('charlib:')) {
+          const id = val.slice(8);
+          const item = (voiceLibrary?.character || []).find((c) => c.id === id);
+          if (item) {
+            ln.isCustomVoice = true;
+            ln.isMic = false;
+            ln.playSampleDirectly = false;
+            ln.customVoiceId = item.id;
+            ln.customVoiceName = item.name;
+            ln.customVoiceBlobKey = item.blobKey || '';
+            ln.customVoice = {
+              name: item.name,
+              voiceProfile: item.voiceProfile ? { ...item.voiceProfile, v: 2 } : null,
+              elevenLabsVoiceId: item.elevenLabsVoiceId || ''
+            };
+            ln.sampleAudioUrl = item.url;
+            ln.audioUrl = String(ln.text || '').trim() ? null : item.url;
+            ln.dur = String(ln.text || '').trim() ? null : (item.durationSec || null);
+            if (!ln.speakerLabel) ln.speakerLabel = item.name;
+          }
+        } else {
+          ln.presetId = val;
+          const found = voices.find((v) => v.id === ln.presetId);
+          if (found) ln.badgeColor = found.badge || '#6366F1';
+          ln.isCustomVoice = false;
+          ln.isMic = false;
+          ln.playSampleDirectly = false;
+          ln.customVoiceId = '';
+          ln.customVoiceName = '';
+          ln.customVoiceBlobKey = '';
+          ln.customVoice = null;
+          ln.sampleAudioUrl = '';
+          ln.audioUrl = null;
+          ln.dur = null;
+        }
+        saveProject();
+        renderSceneCards();
+        selectScene(sIdx);
+      });
+    });
+
+    document.querySelectorAll('.js-toggle-sample-mode').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sIdx = Number(btn.dataset.sidx);
+        const ln = project.scenes[sIdx]?.lines?.[0];
+        if (!ln || !ln.isCustomVoice) return;
+        ln.playSampleDirectly = !ln.playSampleDirectly;
+        if (ln.playSampleDirectly) {
+          ln.audioUrl = ln.sampleAudioUrl || ln.audioUrl;
+          ln.dur = null;
+        } else {
+          ln.audioUrl = null;
+          ln.dur = null;
+        }
+        saveProject();
+        renderSceneCards();
+        selectScene(sIdx);
+        toast(ln.playSampleDirectly
+          ? 'Mode: Playing uploaded sample clip directly'
+          : `Mode: Speaking Scene ${sIdx + 1} dialogue in "${ln.customVoiceName}"!`);
+      });
+    });
+
+    document.querySelectorAll('.js-mic-style').forEach((el) => {
+      el.addEventListener('change', (e) => {
+        const sIdx = Number(e.target.dataset.sidx);
         const ln = project.scenes[sIdx].lines[0];
-        ln.presetId = e.target.value;
-        const found = voices.find((v) => v.id === ln.presetId);
-        if (found) ln.badgeColor = found.badge || '#6366F1';
+        ln.micStyle = e.target.value;
+        saveProject();
+      });
+    });
+
+    document.querySelectorAll('.js-reconvert-mic').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const sIdx = Number(btn.dataset.sidx);
+        const sc = project.scenes[sIdx];
+        const rawBlob = rawMicBlobs.get(sc.id);
+        if (!rawBlob) { toast('Record your voice first.'); return; }
+        await convertAndAttachMicBlob(sIdx, 0, rawBlob);
+      });
+    });
+
+    document.querySelectorAll('.js-save-char-lib').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const sIdx = Number(btn.dataset.sidx);
+        const ln = project.scenes[sIdx]?.lines?.[0];
+        if (!ln?.audioUrl) return;
+        const styleVal = ln.micStyle && ln.micStyle !== 'auto' ? ln.micStyle : inferMicStyleFromPreset(ln.presetId);
+        const styleMeta = (micStyles || DEFAULT_MIC_STYLES).find((s) => s.id === styleVal);
+        const defName = (ln.speakerLabel || '').trim() || (styleMeta ? styleMeta.label.replace(/^[^\w]+/, '').trim() : `Cartoon Voice ${sIdx + 1}`);
+        const newId = `charlib_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        let dur = ln.dur || 0;
+        if (!dur) dur = await probeAudioDurationClient(ln.audioUrl);
+        voiceLibrary.character.push({
+          id: newId,
+          name: defName,
+          originalName: defName + '.mp3',
+          url: ln.audioUrl,
+          blobKey: ln.micBlobKey || '',
+          voiceProfile: ln.micVoiceProfile || null,
+          durationSec: dur,
+          createdAt: Date.now()
+        });
+        saveVoiceLibrary();
+        renderVoiceLibrary();
+        renderSceneCards();
+        toast(`Saved "${defName}" to Saved Character Voices!`);
+      });
+    });
+
+    document.querySelectorAll('.js-clear-line-audio').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sIdx = Number(btn.dataset.sidx);
+        const ln = project.scenes[sIdx]?.lines?.[0];
+        if (!ln) return;
+        ln.isMic = false;
+        ln.isCustomVoice = false;
+        ln.playSampleDirectly = false;
+        ln.customVoiceId = '';
+        ln.customVoiceName = '';
+        ln.customVoiceBlobKey = '';
+        ln.customVoice = null;
+        ln.sampleAudioUrl = '';
         ln.audioUrl = null;
         ln.dur = null;
         saveProject();
+        renderSceneCards();
+        selectScene(sIdx);
+        toast('Reverted scene back to AI preset.');
       });
     });
 
@@ -958,7 +1782,11 @@
         const sIdx = Number(e.target.dataset.sidx);
         const ln = project.scenes[sIdx].lines[0];
         ln.text = e.target.value;
-        if (!ln.isMic) { ln.audioUrl = null; ln.dur = null; }
+        // Preserve direct mic or direct-clip overrides, but invalidate cloned/TTS synthesis when text edits
+        if (!ln.isMic && !(ln.isCustomVoice && ln.playSampleDirectly)) {
+          ln.audioUrl = null;
+          ln.dur = null;
+        }
         const sumEl = el.closest('.scene-card')?.querySelector('.scene-summary-text');
         if (sumEl) {
           const t = ln.text.trim();
@@ -972,34 +1800,21 @@
       btn.addEventListener('click', async () => {
         const sIdx = Number(btn.dataset.sidx);
         const ln = project.scenes[sIdx].lines[0];
-        if (!ln.text || !ln.text.trim()) { toast('Enter dialogue text first.'); return; }
+        const hasDirectAudio = Boolean((ln.isMic || (ln.isCustomVoice && ln.playSampleDirectly)) && ln.audioUrl);
+        if (!hasDirectAudio && (!ln.text || !ln.text.trim())) { toast('Enter dialogue text or attach/record a voice first.'); return; }
         selectScene(sIdx);
         try {
           await audio.ensureContext();
           if (!isValidVoiceAudio(ln)) {
-            toast('Generating voice...');
-            const r = await fetch('/api/tts', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ text: ln.text.trim(), presetId: ln.presetId })
-            });
-            const d = await r.json();
-            if (!d.success) throw new Error(d.message);
-            ln.audioUrl = d.audioUrl;
+            toast(ln.isCustomVoice ? `Speaking in cloned voice (${ln.customVoiceName})...` : 'Generating voice...');
+            ln.audioUrl = await requestLineTts(ln);
             saveProject();
             renderSceneCards();
           }
           let buf = null;
           try { buf = await audio.loadBuffer(ln.audioUrl); } catch (_) {}
-          if (!buf || buf.duration < 0.2) {
-            const r = await fetch('/api/tts', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ text: ln.text.trim(), presetId: ln.presetId })
-            });
-            const d = await r.json();
-            if (!d.success) throw new Error(d.message);
-            ln.audioUrl = d.audioUrl;
+          if ((!buf || buf.duration < 0.2) && !ln.isMic && !(ln.isCustomVoice && ln.playSampleDirectly) && ln.text && ln.text.trim()) {
+            ln.audioUrl = await requestLineTts(ln);
             buf = await audio.loadBuffer(ln.audioUrl);
             saveProject();
           }
@@ -1014,11 +1829,20 @@
           sceneTime = 0;
           scenePlayStartPerf = performance.now();
           isSceneAnimating = true;
-          await audio.playUrl(ln.audioUrl);
+          const testBgUrl = resolveSceneBgAudioUrl(sc);
+          const testBgMood = testBgUrl ? 'custom-lib' : (sc.bgSound || project.musicMood || 'none');
+          const testBgVol = Math.max(0, Math.min(2.5, Number(sc.bgVolume ?? 1.2)));
+          audio.startMusic(testBgMood, testBgUrl, testBgVol);
+          try {
+            await audio.playUrl(ln.audioUrl);
+          } finally {
+            if (!isPlaying) audio.stopMusic();
+          }
           isSceneAnimating = false;
           scenePlayStartPerf = null;
           activeSceneTimeline = null;
         } catch (err) {
+          if (!isPlaying) audio.stopMusic();
           isSceneAnimating = false;
           toast('Voice error: ' + err.message, 4500);
         }
@@ -1028,6 +1852,60 @@
     document.querySelectorAll('.js-rec-line').forEach((btn) => {
       btn.addEventListener('click', () => toggleMic(Number(btn.dataset.sidx), 0));
     });
+  }
+
+  async function convertAndAttachMicBlob(sIdx, lIdx, blob) {
+    const sc = project?.scenes?.[sIdx];
+    const ln = sc?.lines?.[lIdx];
+    if (!sc || !ln || !blob || blob.size <= 200) return;
+
+    rawMicBlobs.set(sc.id, blob);
+    const chosenStyle = (!ln.micStyle || ln.micStyle === 'auto')
+      ? inferMicStyleFromPreset(ln.presetId)
+      : ln.micStyle;
+
+    toast(`Converting voice (${chosenStyle})...`);
+    let d = { success: false };
+    try {
+      const fd = new FormData();
+      fd.append('audio', blob, 'mic.webm');
+      fd.append('style', chosenStyle);
+      const r = await fetch('/api/convert-voice', { method: 'POST', body: fd });
+      d = await r.json();
+    } catch (err) {
+      d = { success: false, message: err.message };
+    }
+
+    if (d.success && d.audioUrl) {
+      ln.audioUrl = d.audioUrl;
+      ln.isMic = true;
+      ln.isCustomVoice = false;
+      ln.customVoiceId = '';
+      ln.customVoiceName = '';
+      ln.micVoiceProfile = d.voiceProfile || null;
+      ln.dur = await probeAudioDurationClient(ln.audioUrl) || ln.dur || null;
+      saveProject();
+      renderSceneCards();
+      selectScene(sIdx);
+      toast(`Cartoon voice attached (${chosenStyle})!`);
+      return;
+    }
+
+    if (serverlessMode) {
+      const bk = `mic_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      await idbPutBlob(bk, blob);
+      ln.micBlobKey = bk;
+      ln.audioUrl = URL.createObjectURL(blob);
+      ln.isMic = true;
+      ln.isCustomVoice = false;
+      ln.dur = await probeAudioDurationClient(ln.audioUrl) || null;
+      saveProject();
+      renderSceneCards();
+      selectScene(sIdx);
+      toast('Recorded mic voice attached!');
+    } else {
+      toast('Voice convert error: ' + (d.message || 'failed'), 4500);
+    }
   }
 
   async function toggleMic(sIdx, lIdx) {
@@ -1050,33 +1928,7 @@
         renderSceneCards();
         const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
         if (blob.size > 200) {
-          const ln = project.scenes[sIdx].lines[lIdx];
-          const fd = new FormData();
-          fd.append('audio', blob, 'mic.webm');
-          const micStyle = ln.presetId === 'm-seth'
-            ? 'deep'
-            : (ln.presetId.startsWith('c-') ? 'child' : (ln.presetId.startsWith('f-') ? 'woman' : 'natural'));
-          fd.append('style', micStyle);
-          const r = await fetch('/api/convert-voice', { method: 'POST', body: fd });
-          const d = await r.json();
-          if (d.success) {
-            ln.audioUrl = d.audioUrl;
-            ln.isMic = true;
-            saveProject();
-            renderSceneCards();
-            toast('Recorded voice attached!');
-          } else if (serverlessMode) {
-            const bk = `mic_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-            await idbPutBlob(bk, blob);
-            ln.micBlobKey = bk;
-            ln.audioUrl = URL.createObjectURL(blob);
-            ln.isMic = true;
-            saveProject();
-            renderSceneCards();
-            toast('Recorded mic voice attached!');
-          } else {
-            toast('Voice convert error: ' + (d.message || 'failed'), 4500);
-          }
+          await convertAndAttachMicBlob(sIdx, lIdx, blob);
         }
       };
       selectScene(sIdx, lIdx);
@@ -1086,7 +1938,7 @@
       isSceneAnimating = true;
       rec.start();
       renderSceneCards();
-      toast('Recording... Animation is running — speak now and click Stop when done.');
+      toast('Recording... Character animation is running — speak now and click Stop when done.');
     } catch (err) {
       recKey = '';
       toast('Microphone error: ' + err.message, 4000);
@@ -1106,11 +1958,21 @@
       const r = await fetch('/api/tts-batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items: slice.map((ln) => ({ text: ln.text.trim(), presetId: ln.presetId })) })
+        body: JSON.stringify({
+          elevenLabsKey: project?.elevenLabsKey || '',
+          items: slice.map((ln) => ({
+            text: ln.text.trim(),
+            presetId: ln.presetId,
+            customVoice: ln.isCustomVoice && !ln.playSampleDirectly ? (ln.customVoice || null) : null
+          }))
+        })
       });
       const d = await r.json();
       if (!d.success) throw new Error(d.message || 'Voice synthesis failed');
-      d.results.forEach((res, idx) => { slice[idx].audioUrl = res.audioUrl; });
+      d.results.forEach((res, idx) => {
+        slice[idx].audioUrl = res.audioUrl;
+        slice[idx].audioVoiceSig = computeLineVoiceSig(slice[idx]);
+      });
     }
 
     for (const sc of scenesSubset) {
@@ -1118,22 +1980,19 @@
         const md = renderer.getMediaDuration(sc.imageUrl);
         if (md > 0) sc.clipDur = Number(md.toFixed(2));
       }
+      const bgUrl = resolveSceneBgAudioUrl(sc);
+      if (bgUrl) {
+        sc.bgAudioUrl = bgUrl;
+        try { await audio.loadBuffer(bgUrl); } catch (_) {}
+      }
       for (const ln of (sc.lines || [])) {
         if (ln.audioUrl) {
           let buf = null;
           try { buf = await audio.loadBuffer(ln.audioUrl); } catch (_) {}
-          if ((!buf || buf.duration < 0.2) && ln.text && ln.text.trim() && !ln.isMic) {
+          if ((!buf || buf.duration < 0.2) && ln.text && ln.text.trim() && !ln.isMic && !(ln.isCustomVoice && ln.playSampleDirectly)) {
             try {
-              const r = await fetch('/api/tts', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ text: ln.text.trim(), presetId: ln.presetId })
-              });
-              const d = await r.json();
-              if (d.success) {
-                ln.audioUrl = d.audioUrl;
-                buf = await audio.loadBuffer(ln.audioUrl);
-              }
+              ln.audioUrl = await requestLineTts(ln);
+              buf = await audio.loadBuffer(ln.audioUrl);
             } catch (_) {}
           }
           ln.dur = buf?.duration || 2.5;
@@ -1187,7 +2046,9 @@
     }
 
     const defaultMood = project.musicMood || 'happy-playful';
-    audio.startMusic(subset[0]?.bgSound || defaultMood);
+    const firstBgUrl = resolveSceneBgAudioUrl(subset[0]);
+    const firstBgVol = Math.max(0, Math.min(2.5, Number(subset[0]?.bgVolume ?? 1.2)));
+    audio.startMusic(subset[0]?.bgSound || defaultMood, firstBgUrl, firstBgVol);
 
     for (let sIdx = startIdx; sIdx <= endIdx; sIdx++) {
       if (stopRequested) break;
@@ -1196,9 +2057,14 @@
       const tl = computeSceneTimeline(sc);
       activeSceneTimeline = tl;
       activeSceneDuration = tl.totalSceneSec;
-      const targetMood = sc.bgSound || defaultMood;
-      if (audio.currentMood !== targetMood) {
-        audio.startMusic(targetMood);
+      const sceneBgUrl = resolveSceneBgAudioUrl(sc);
+      const targetMood = sceneBgUrl ? 'custom-lib' : (sc.bgSound || defaultMood);
+      const sceneBgVol = Math.max(0, Math.min(2.5, Number(sc.bgVolume ?? 1.2)));
+      const desiredBgKey = sceneBgUrl ? `url:${sceneBgUrl}` : `mood:${targetMood}`;
+      if (audio.currentBgKey !== desiredBgKey) {
+        audio.startMusic(targetMood, sceneBgUrl, sceneBgVol);
+      } else {
+        audio.setSceneBgVolume(sceneBgVol);
       }
       if (sIdx === startIdx) {
         lastSubImgUrl = sc.imageUrl || '';
@@ -1236,7 +2102,17 @@
     document.querySelectorAll('.js-voice').forEach((sel) => {
       const sIdx = Number(sel.dataset.sidx);
       const ln = project.scenes[sIdx]?.lines?.[0];
-      if (ln && sel.value) ln.presetId = mapPresetId(sel.value);
+      if (ln && sel.value && !String(sel.value).startsWith('charlib:')) {
+        ln.presetId = mapPresetId(sel.value);
+      }
+    });
+    document.querySelectorAll('.js-scene-bg').forEach((sel) => {
+      const sIdx = Number(sel.dataset.sidx);
+      const sc = project.scenes[sIdx];
+      if (sc) {
+        sc.bgSound = sel.value;
+        sc.bgAudioUrl = resolveSceneBgAudioUrl(sc);
+      }
     });
     document.querySelectorAll('.js-dialogue').forEach((ta) => {
       const sIdx = Number(ta.dataset.sidx);
@@ -1444,21 +2320,48 @@
   // Global bindings
   document.getElementById('story_title').addEventListener('input', (e) => { project.title = e.target.value; saveProject(); });
   document.getElementById('show_title_banner').addEventListener('change', (e) => { project.showTitleBanner = e.target.checked; saveProject(); });
-  document.getElementById('aspect_ratio').addEventListener('change', (e) => { project.aspectRatio = e.target.value; renderer.setRatio(e.target.value); saveProject(); });
+  document.getElementById('aspect_ratio').addEventListener('change', (e) => {
+    project.aspectRatio = e.target.value;
+    renderer.setRatio(e.target.value);
+    const cvEl = document.getElementById('previewCanvas');
+    if (cvEl) cvEl.style.aspectRatio = e.target.value.replace(':', ' / ');
+    saveProject();
+  });
   document.getElementById('zoom_mode')?.addEventListener('change', (e) => { project.zoomMode = e.target.value; saveProject(); });
   document.getElementById('music_mood').addEventListener('change', (e) => {
     project.musicMood = e.target.value;
     saveProject();
-    if (isPlaying) audio.startMusic(project.musicMood || 'none');
+    if (isPlaying) {
+      const curSc = project.scenes[selectedSceneIdx];
+      const bgUrl = resolveSceneBgAudioUrl(curSc);
+      audio.startMusic(bgUrl ? 'custom-lib' : (curSc?.bgSound || project.musicMood || 'none'), bgUrl, curSc?.bgVolume ?? 1.2);
+    }
   });
-  document.getElementById('music_vol').addEventListener('input', (e) => {
-    const v = Number(e.target.value) / 100;
+  function applyMasterBgVolumePct(pctRaw) {
+    const pct = Math.max(0, Math.min(200, Number(pctRaw)));
+    const v = pct / 100;
     project.musicVolume = v;
-    document.getElementById('music_vol_lbl').textContent = e.target.value + '%';
+    const s1 = document.getElementById('music_vol');
+    const l1 = document.getElementById('music_vol_lbl');
+    const s2 = document.getElementById('music_vol_stage');
+    const l2 = document.getElementById('music_vol_stage_lbl');
+    if (s1) s1.value = pct;
+    if (l1) l1.textContent = pct + '%';
+    if (s2) s2.value = pct;
+    if (l2) l2.textContent = pct + '%';
     audio.setMusicVolume(v);
+    saveProject();
+  }
+  document.getElementById('music_vol').addEventListener('input', (e) => applyMasterBgVolumePct(e.target.value));
+  document.getElementById('music_vol_stage')?.addEventListener('input', (e) => applyMasterBgVolumePct(e.target.value));
+  document.getElementById('duck_bg_under_speech')?.addEventListener('change', (e) => {
+    project.duckBgUnderSpeech = Boolean(e.target.checked);
+    audio.setDuckUnderVoice(project.duckBgUnderSpeech);
     saveProject();
   });
   document.getElementById('show_subtitles').addEventListener('change', (e) => { project.showSubtitles = e.target.checked; saveProject(); });
+  document.getElementById('show_subtitles_clips')?.addEventListener('change', (e) => { project.showSubtitlesOnClips = e.target.checked; saveProject(); });
+  document.getElementById('elevenlabs_api_key')?.addEventListener('input', (e) => { project.elevenLabsKey = e.target.value.trim(); saveProject(); });
 
   document.getElementById('custom_music_file').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
@@ -1630,11 +2533,15 @@
 
     await idbClearAll();
     localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(VOICE_LIB_STORAGE_KEY);
+    voiceLibrary = { background: [], character: [] };
+    rawMicBlobs.clear();
+    libPreviewId = '';
     if (renderer?.imageCache) renderer.imageCache.clear();
     if (audio?.bufferCache) audio.bufferCache.clear();
     try { await audio.setCustomMusic(null); } catch (_) {}
 
-    ['custom_music_file', 'wm_logo_file', 'batch_upload_imgs'].forEach((id) => {
+    ['custom_music_file', 'wm_logo_file', 'batch_upload_imgs', 'upload_bg_lib', 'upload_char_lib'].forEach((id) => {
       const inp = document.getElementById(id);
       if (inp) inp.value = '';
     });
@@ -1649,6 +2556,7 @@
 
     project = emptyProject();
     syncTopInputsFromProject();
+    renderVoiceLibrary();
     renderSceneCards();
     selectScene(0);
     document.getElementById('export_done').style.display = 'none';
@@ -1658,6 +2566,149 @@
 
   document.getElementById('btn_reset_all')?.addEventListener('click', startFreshNewStory);
   document.getElementById('btn_reset_all_bottom')?.addEventListener('click', startFreshNewStory);
+
+  // Sidebar Tabs + ElevenLabs API Key Modal
+  const tabVoicesBtn = document.getElementById('tab_voices');
+  const tabBgBtn = document.getElementById('tab_backgrounds');
+  const panelVoices = document.getElementById('panel_voices');
+  const panelBg = document.getElementById('panel_backgrounds');
+  const switchSidebarTab = (tab) => {
+    const isV = tab === 'voices';
+    tabVoicesBtn?.classList.toggle('active', isV);
+    tabBgBtn?.classList.toggle('active', !isV);
+    panelVoices?.classList.toggle('active', isV);
+    panelBg?.classList.toggle('active', !isV);
+  };
+  tabVoicesBtn?.addEventListener('click', () => switchSidebarTab('voices'));
+  tabBgBtn?.addEventListener('click', () => switchSidebarTab('backgrounds'));
+
+  const settingsModal = document.getElementById('settings_modal');
+  document.getElementById('btn_eleven_key_modal')?.addEventListener('click', () => {
+    if (settingsModal) settingsModal.style.display = 'flex';
+  });
+  document.getElementById('btn_close_settings')?.addEventListener('click', () => {
+    if (settingsModal) settingsModal.style.display = 'none';
+  });
+  settingsModal?.addEventListener('click', (e) => {
+    if (e.target === settingsModal) settingsModal.style.display = 'none';
+  });
+
+  document.getElementById('btn_import_elevenlabs')?.addEventListener('click', async () => {
+    const key = String(document.getElementById('elevenlabs_api_key')?.value || project?.elevenLabsKey || '').trim();
+    if (!key) { toast('Paste your ElevenLabs API key first.'); return; }
+    project.elevenLabsKey = key;
+    saveProject();
+    toast('Importing your ElevenLabs voices...');
+    try {
+      const r = await fetch('/api/elevenlabs/voices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey: key })
+      });
+      const d = await r.json();
+      if (!d.success) throw new Error(d.message || 'Import failed');
+      let addedCount = 0;
+      (d.voices || []).forEach((v) => {
+        if ((voiceLibrary.character || []).some((x) => x.elevenLabsVoiceId === v.elevenLabsVoiceId)) return;
+        voiceLibrary.character.push({
+          id: v.id,
+          name: `${v.name} (ElevenLabs)`,
+          originalName: `${v.name}.mp3`,
+          url: v.previewUrl || '',
+          elevenLabsVoiceId: v.elevenLabsVoiceId,
+          durationSec: 0,
+          createdAt: Date.now()
+        });
+        addedCount++;
+      });
+      saveVoiceLibrary();
+      renderVoiceLibrary();
+      renderSceneCards();
+      if (settingsModal) settingsModal.style.display = 'none';
+      toast(`Imported ${addedCount} ElevenLabs voice(s)! Apply to any scene to speak original ElevenLabs voice.`);
+    } catch (err) {
+      toast('ElevenLabs import failed: ' + err.message, 5000);
+    }
+  });
+
+  // Left Sidebar: Record & Convert Reusable Cartoon Voice Sample
+  document.getElementById('btn_lib_record')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn_lib_record');
+    if (libActiveRec) {
+      libActiveRec.stop();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks = [];
+      const rec = new MediaRecorder(stream);
+      libActiveRec = rec;
+      if (btn) {
+        btn.textContent = '⏹ Stop Sample';
+        btn.classList.replace('el-btn-amber', 'el-btn-danger');
+      }
+      rec.ondataavailable = (ev) => { if (ev.data?.size > 0) chunks.push(ev.data); };
+      rec.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        libActiveRec = null;
+        if (btn) {
+          btn.textContent = '🎤 Record Voice';
+          btn.classList.replace('el-btn-danger', 'el-btn-amber');
+        }
+        const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
+        if (blob.size <= 200) return;
+
+        const styleSel = document.getElementById('lib_rec_style')?.value || 'cartoon-kid';
+        const lblInput = document.getElementById('char_lib_label');
+        const styleObj = (micStyles || DEFAULT_MIC_STYLES).find((s) => s.id === styleSel);
+        const voiceName = String(lblInput?.value || '').trim()
+          || (styleObj ? styleObj.label.replace(/^[^\w]+/, '').trim() : 'My Cartoon Voice');
+        toast(`Converting voice sample (${styleSel})...`);
+
+        let convertedUrl = '';
+        let voiceProfile = null;
+        try {
+          const fd = new FormData();
+          fd.append('audio', blob, 'sample.webm');
+          fd.append('style', styleSel);
+          const r = await fetch('/api/convert-voice', { method: 'POST', body: fd });
+          const d = await r.json();
+          if (d.success && d.audioUrl) {
+            convertedUrl = d.audioUrl;
+            voiceProfile = d.voiceProfile || null;
+          }
+        } catch (_) {}
+
+        let bk = '';
+        if (!convertedUrl) {
+          bk = `charlib_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          await idbPutBlob(bk, blob);
+          convertedUrl = URL.createObjectURL(blob);
+        }
+        const dur = await probeAudioDurationClient(convertedUrl);
+        voiceLibrary.character.push({
+          id: `charlib_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: voiceName,
+          originalName: voiceName + '.mp3',
+          url: convertedUrl,
+          blobKey: bk,
+          voiceProfile,
+          durationSec: dur,
+          createdAt: Date.now()
+        });
+        if (lblInput) lblInput.value = '';
+        saveVoiceLibrary();
+        renderVoiceLibrary();
+        renderSceneCards();
+        toast(`Saved "${voiceName}" — click "Scene N" or "All" to speak dialogues in this voice!`);
+      };
+      rec.start();
+      toast('Recording voice sample... Speak naturally for 3-5 seconds and click Stop.');
+    } catch (err) {
+      libActiveRec = null;
+      toast('Microphone error: ' + err.message, 4000);
+    }
+  });
 
   document.getElementById('btn_play_scene').addEventListener('click', () => playRange(selectedSceneIdx, selectedSceneIdx));
   document.getElementById('btn_play_all').addEventListener('click', () => playRange(0, project.scenes.length - 1));
@@ -1702,19 +2753,95 @@
     if (e.target.checked) cleanUncleanedScenes();
   });
 
+  document.getElementById('upload_bg_lib')?.addEventListener('change', async (e) => {
+    try {
+      await uploadToVoiceLibrary('background', e.target.files);
+    } catch (err) {
+      toast('Background upload failed: ' + err.message, 5000);
+    } finally {
+      e.target.value = '';
+    }
+  });
+
+  document.getElementById('upload_char_lib')?.addEventListener('change', async (e) => {
+    try {
+      const lblInput = document.getElementById('char_lib_label');
+      const labelOverride = String(lblInput?.value || '').trim();
+      await uploadToVoiceLibrary('character', e.target.files, labelOverride);
+      if (lblInput) lblInput.value = '';
+    } catch (err) {
+      toast('Character voice upload failed: ' + err.message, 5000);
+    } finally {
+      e.target.value = '';
+    }
+  });
+
   // Boot cleanly
   fetch('/api/voices')
     .then((r) => r.json())
     .then(async (d) => {
       voices = d.voices || [];
+      micStyles = Array.isArray(d.micStyles) && d.micStyles.length ? d.micStyles : [...DEFAULT_MIC_STYLES];
+      const libStyleSel = document.getElementById('lib_rec_style');
+      if (libStyleSel) {
+        libStyleSel.innerHTML = micStyles.map((s) => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join('');
+      }
       serverlessMode = Boolean(d.serverlessMode);
+      loadVoiceLibraryFromStorage();
       let restored = null;
       try { restored = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch (_) {}
       project = restored && restored.scenes?.length ? restored : emptyProject();
       if (!project.watermark) project.watermark = emptyProject().watermark;
       if (!project.zoomMode || project.zoomMode === 'wide') project.zoomMode = 'normal';
+      if (project.musicVolume == null || (!project.bgVolV3 && project.musicVolume <= 0.65)) {
+        project.musicVolume = 0.80;
+      }
+      if (!project.bgVolV3) {
+        project.duckBgUnderSpeech = false;
+      }
+      project.bgVolV2 = true;
+      project.bgVolV3 = true;
       delete project.characters;
       project.scenes = project.scenes.map((s) => normalizeScene(s));
+
+      // Rehydrate blobs from IndexedDB for serverless/static reloads
+      for (const bucket of [voiceLibrary.background, voiceLibrary.character]) {
+        for (const item of bucket) {
+          if (item.blobKey && (serverlessMode || !item.url || String(item.url).startsWith('blob:'))) {
+            const b = await idbGetBlob(item.blobKey);
+            if (b) item.url = URL.createObjectURL(b);
+          }
+        }
+      }
+      // Re-analyze any character sample that lacks a v3 voiceProfile (unless user set manual override)
+      for (const item of (voiceLibrary.character || [])) {
+        if ((!item.voiceProfile || item.voiceProfile.v !== 3) && (!item.regOverride || item.regOverride === 'auto') && !item.elevenLabsVoiceId && item.url) {
+          try {
+            let ad = null;
+            if (!serverlessMode && !String(item.url).startsWith('blob:')) {
+              const ar = await fetch('/api/analyze-voice', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ audioUrl: item.url })
+              });
+              ad = await ar.json();
+            } else {
+              const blobResp = await fetch(item.url);
+              if (blobResp.ok) {
+                const ab = await blobResp.blob();
+                const afd = new FormData();
+                afd.append('audio', ab, item.originalName || 'sample.mp3');
+                const ar = await fetch('/api/analyze-voice', { method: 'POST', body: afd });
+                ad = await ar.json();
+              }
+            }
+            if (ad?.success && ad.voiceProfile) {
+              item.voiceProfile = { ...ad.voiceProfile, v: 3 };
+              saveVoiceLibrary();
+            }
+          } catch (_) {}
+        }
+      }
 
       if (serverlessMode) {
         if (project.watermark?.logoBlobKey) {
@@ -1743,10 +2870,39 @@
             sc.imageUrl = '';
             sc.originalUrl = '';
           }
+          if (sc.bgAudioBlobKey) {
+            const bgb = await idbGetBlob(sc.bgAudioBlobKey);
+            if (bgb) sc.bgAudioUrl = URL.createObjectURL(bgb);
+          }
           const ln = sc.lines?.[0];
           if (ln?.isMic && ln.micBlobKey) {
             const mb = await idbGetBlob(ln.micBlobKey);
             if (mb) ln.audioUrl = URL.createObjectURL(mb);
+          } else if (ln?.isCustomVoice && ln.customVoiceBlobKey) {
+            const cb = await idbGetBlob(ln.customVoiceBlobKey);
+            if (cb) ln.sampleAudioUrl = URL.createObjectURL(cb);
+          }
+        }
+      }
+
+      // Sync library references & profiles across restored scenes
+      for (const sc of project.scenes) {
+        if (String(sc.bgSound || '').startsWith('lib:')) {
+          const bgItem = voiceLibrary.background.find((x) => x.id === sc.bgSound.slice(4));
+          if (bgItem?.url) sc.bgAudioUrl = bgItem.url;
+        }
+        const ln = sc.lines?.[0];
+        if (ln?.isCustomVoice && ln.customVoiceId) {
+          const charItem = voiceLibrary.character.find((x) => x.id === ln.customVoiceId);
+          if (charItem) {
+            ln.sampleAudioUrl = charItem.url;
+            ln.customVoice = {
+              name: charItem.name,
+              voiceProfile: charItem.voiceProfile || null,
+              elevenLabsVoiceId: charItem.elevenLabsVoiceId || ''
+            };
+            if (ln.playSampleDirectly && charItem.url) ln.audioUrl = charItem.url;
+            else if (!isValidVoiceAudio(ln)) { ln.audioUrl = null; ln.dur = null; }
           }
         }
       }
@@ -1756,6 +2912,7 @@
       if (project.customMusicUrl) audio.setCustomMusic(project.customMusicUrl).catch(() => {});
 
       syncTopInputsFromProject();
+      renderVoiceLibrary();
       renderSceneCards();
       selectScene(0);
       if (!serverlessMode) cleanUncleanedScenes();

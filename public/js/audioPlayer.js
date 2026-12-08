@@ -3,16 +3,24 @@ class AudioPlayerEngine {
     this.ctx = null;
     this.musicGain = null;
     this.voiceGain = null;
-    this.musicVolume = 0.18;
+    this.musicVolume = 0.80;
+    this.sceneBgVolume = 1.2;
+    this.duckUnderVoice = false;
+    this.sceneBgLevelGain = null;
+    this.sceneBgBaseGain = 1.0;
+    this.isSpeakingNow = false;
+    this.bgCompressor = null;
     this.musicPlaying = false;
     this.musicTimer = null;
     this.extraTimers = [];
     this.noiseSource = null;
     this.extraSources = [];
     this.currentMood = 'none';
+    this.currentBgKey = '';
     this.customMusicUrl = null;
     this.customMusicBuffer = null;
     this.customMusicSource = null;
+    this.sceneBgSource = null;
     this.currentVoiceSource = null;
     this.bufferCache = new Map();
     this.captureDest = null;
@@ -27,6 +35,15 @@ class AudioPlayerEngine {
       this.ctx = new AC();
       this.musicGain = this.ctx.createGain();
       this.musicGain.gain.value = this.musicVolume;
+      this.bgCompressor = this.ctx.createDynamicsCompressor ? this.ctx.createDynamicsCompressor() : null;
+      if (this.bgCompressor) {
+        this.bgCompressor.threshold.value = -7;
+        this.bgCompressor.knee.value = 12;
+        this.bgCompressor.ratio.value = 8;
+        this.bgCompressor.attack.value = 0.003;
+        this.bgCompressor.release.value = 0.14;
+        this.bgCompressor.connect(this.musicGain);
+      }
       this.voiceGain = this.ctx.createGain();
       this.voiceGain.gain.value = 1.0;
       this.musicGain.connect(this.ctx.destination);
@@ -63,16 +80,70 @@ class AudioPlayerEngine {
     return this.captureDest ? this.captureDest.stream : null;
   }
 
-  setMusicVolume(v) {
-    this.musicVolume = Math.max(0, Math.min(0.6, Number(v)));
+  computeTargetMusicGain(speaking = this.isSpeakingNow) {
+    const duckRatio = (!this.duckUnderVoice || !speaking)
+      ? 1.0
+      : ((this.sceneBgSource || this.customMusicSource) ? 0.78 : 0.62);
+    const nonCustomScale = this.sceneBgSource ? 1.0 : this.sceneBgVolume;
+    return Math.max(0, Math.min(3.5, this.musicVolume * duckRatio * nonCustomScale));
+  }
+
+  refreshMusicGain(timeConstant = 0.08) {
     if (this.musicGain && this.ctx) {
-      this.musicGain.gain.setTargetAtTime(this.musicVolume, this.ctx.currentTime, 0.08);
+      this.musicGain.gain.setTargetAtTime(this.computeTargetMusicGain(), this.ctx.currentTime, timeConstant);
+    }
+    if (this.sceneBgLevelGain && this.ctx) {
+      const target = this.sceneBgBaseGain * this.sceneBgVolume;
+      this.sceneBgLevelGain.gain.setTargetAtTime(target, this.ctx.currentTime, timeConstant);
     }
   }
 
+  setMusicVolume(v) {
+    this.musicVolume = Math.max(0, Math.min(2.0, Number(v)));
+    this.refreshMusicGain(0.06);
+  }
+
+  setSceneBgVolume(v) {
+    this.sceneBgVolume = Math.max(0, Math.min(2.5, Number(v ?? 1.2)));
+    this.refreshMusicGain(0.06);
+  }
+
+  setDuckUnderVoice(enabled) {
+    this.duckUnderVoice = Boolean(enabled);
+    this.refreshMusicGain(0.08);
+  }
+
   duckMusic(speaking) {
+    this.isSpeakingNow = Boolean(speaking);
     if (!this.musicGain || !this.ctx) return;
-    this.musicGain.gain.setTargetAtTime(speaking ? this.musicVolume * 0.35 : this.musicVolume, this.ctx.currentTime, 0.12);
+    this.musicGain.gain.setTargetAtTime(this.computeTargetMusicGain(this.isSpeakingNow), this.ctx.currentTime, 0.12);
+  }
+
+  computeBufferGain(buf) {
+    try {
+      const ch = buf.getChannelData(0);
+      if (!ch || !ch.length) return 1.0;
+      const step = Math.max(1, Math.floor(ch.length / 48000));
+      let sum = 0;
+      let activeCount = 0;
+      let allSum = 0;
+      let allCount = 0;
+      for (let i = 0; i < ch.length; i += step) {
+        const v = ch[i];
+        const sq = v * v;
+        allSum += sq;
+        allCount++;
+        if (Math.abs(v) > 0.0015) {
+          sum += sq;
+          activeCount++;
+        }
+      }
+      const rms = activeCount > 40 ? Math.sqrt(sum / activeCount) : Math.sqrt(allSum / Math.max(1, allCount));
+      // Target strong 0.22 RMS with up to 24x makeup so quiet birds/river/snowfall backgrounds are clearly hearable
+      return Math.min(24.0, Math.max(1.0, 0.22 / Math.max(0.002, rms)));
+    } catch (_) {
+      return 1.0;
+    }
   }
 
   async loadBuffer(url) {
@@ -232,18 +303,50 @@ class AudioPlayerEngine {
     }
   }
 
-  startMusic(mood = 'happy-playful') {
+  startMusic(mood = 'happy-playful', sceneBgUrl = null, sceneBgVol = 1.2) {
     this.stopMusic();
-    this.currentMood = mood || 'none';
-    if (mood === 'none' && !this.customMusicBuffer) return;
+    this.sceneBgVolume = Math.max(0, Math.min(2.5, Number(sceneBgVol ?? 1.2)));
+    this.currentMood = sceneBgUrl ? 'custom-lib' : (mood || 'none');
+    const bgKey = sceneBgUrl ? `url:${sceneBgUrl}` : `mood:${this.currentMood}`;
+    this.currentBgKey = bgKey;
+    if (!sceneBgUrl && mood === 'none' && !this.customMusicBuffer) return;
     this.ensureContext();
     this.musicPlaying = true;
+    this.refreshMusicGain(0.03);
+
+    if (sceneBgUrl) {
+      const startBuf = (buf) => {
+        if (!this.musicPlaying || this.currentBgKey !== bgKey || !buf || !this.ctx) return;
+        const src = this.ctx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        const levelGain = this.ctx.createGain();
+        this.sceneBgBaseGain = this.computeBufferGain(buf) * 1.45;
+        levelGain.gain.value = this.sceneBgBaseGain * this.sceneBgVolume;
+        src.connect(levelGain);
+        levelGain.connect(this.bgCompressor || this.musicGain);
+        src.start();
+        this.sceneBgLevelGain = levelGain;
+        this.sceneBgSource = src;
+        this.refreshMusicGain(0.03);
+      };
+      const cached = this.bufferCache.get(sceneBgUrl);
+      if (cached) {
+        startBuf(cached);
+      } else {
+        this.loadBuffer(sceneBgUrl).then(startBuf).catch(() => {});
+      }
+      return;
+    }
 
     if (this.customMusicBuffer) {
       const src = this.ctx.createBufferSource();
       src.buffer = this.customMusicBuffer;
       src.loop = true;
-      src.connect(this.musicGain);
+      const levelGain = this.ctx.createGain();
+      levelGain.gain.value = this.computeBufferGain(this.customMusicBuffer) * 1.4;
+      src.connect(levelGain);
+      levelGain.connect(this.bgCompressor || this.musicGain);
       src.start();
       this.customMusicSource = src;
       return;
@@ -582,6 +685,7 @@ class AudioPlayerEngine {
   stopMusic() {
     this.musicPlaying = false;
     this.currentMood = 'none';
+    this.currentBgKey = '';
     if (this.musicTimer) { clearTimeout(this.musicTimer); this.musicTimer = null; }
     if (this.extraTimers && this.extraTimers.length) {
       this.extraTimers.forEach((id) => clearTimeout(id));
@@ -595,6 +699,12 @@ class AudioPlayerEngine {
       this.extraSources.forEach((s) => { try { s.stop(); } catch (_) {} });
       this.extraSources = [];
     }
+    if (this.sceneBgSource) {
+      try { this.sceneBgSource.stop(); } catch (_) {}
+      this.sceneBgSource = null;
+    }
+    this.sceneBgLevelGain = null;
+    this.sceneBgBaseGain = 1.0;
     if (this.customMusicSource) {
       try { this.customMusicSource.stop(); } catch (_) {}
       this.customMusicSource = null;

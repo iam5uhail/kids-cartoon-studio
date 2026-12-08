@@ -5,7 +5,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 const multer = require('multer');
 const ffmpegPath = require('ffmpeg-static');
-const { VOICE_PRESETS, synthesizeLine } = require('./lib/ttsService');
+const { VOICE_PRESETS, analyzeVoiceSample, synthesizeLine } = require('./lib/ttsService');
 const { renderProjectToMp4 } = require('./lib/videoExporter');
 
 const app = express();
@@ -25,7 +25,7 @@ const JOBS_DIR = path.join(CACHE_DIR, 'jobs');
   try { fs.mkdirSync(d, { recursive: true }); } catch (_) {}
 });
 
-app.use(express.json({ limit: '15mb' }));
+app.use(express.json({ limit: '50mb' }));
 app.use(express.static(PUBLIC_DIR));
 app.use('/cache', express.static(CACHE_DIR));
 app.use('/exports', express.static(EXPORTS_DIR));
@@ -142,8 +142,21 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+const MIC_STYLES = [
+  { id: 'cartoon-kid', label: '👧 Cartoon Kid (Gudiya / Cute)' },
+  { id: 'cartoon-boy', label: '🧒 Cartoon Boy (Raju / Lively)' },
+  { id: 'cartoon-girl', label: '🎀 Tiny Cartoon Girl' },
+  { id: 'cartoon-chipmunk', label: '🐿️ Cute Chipmunk / Funny' },
+  { id: 'cartoon-mother', label: '👩 Cartoon Mother / Woman' },
+  { id: 'cartoon-dadi', label: '👵 Cartoon Dadi (Grandmother)' },
+  { id: 'cartoon-man', label: '🧑 Clean Cartoon Man' },
+  { id: 'cartoon-dada', label: '👴 Cartoon Dada (Wise Elder)' },
+  { id: 'cartoon-seth', label: '🧙 Deep Villain / Giant Seth' },
+  { id: 'original', label: '🎙️ Keep Original Natural Voice' }
+];
+
 app.get('/api/voices', (_req, res) => {
-  res.json({ voices: VOICE_PRESETS, serverlessMode: IS_VERCEL });
+  res.json({ voices: VOICE_PRESETS, micStyles: MIC_STYLES, serverlessMode: IS_VERCEL });
 });
 
 app.post('/api/upload-media', upload.single('file'), async (req, res) => {
@@ -192,6 +205,30 @@ app.post('/api/clean-image', (req, res) => {
   });
 });
 
+app.post('/api/extract-first-frame', (req, res) => {
+  const videoUrl = String(req.body?.videoUrl || '').split('?')[0];
+  if (!videoUrl.startsWith('/uploads/')) {
+    return res.status(400).json({ success: false, message: 'Video clip URL required.' });
+  }
+  const srcPath = path.join(UPLOADS_DIR, videoUrl.replace('/uploads/', ''));
+  if (!fs.existsSync(srcPath)) {
+    return res.status(404).json({ success: false, message: 'Video clip file not found.' });
+  }
+  const outName = `still_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.jpg`;
+  const outPath = path.join(UPLOADS_DIR, outName);
+  execFile(
+    ffmpegPath,
+    ['-y', '-i', srcPath, '-frames:v', '1', '-update', '1', '-q:v', '2', outPath],
+    { timeout: 15000 },
+    (err) => {
+      if (err || !fs.existsSync(outPath)) {
+        return res.status(500).json({ success: false, message: 'Failed to extract first frame from clip.' });
+      }
+      res.json({ success: true, url: `/uploads/${outName}` });
+    }
+  );
+});
+
 app.post('/api/upload-music', upload.single('music'), (req, res) => {
   if (!req.file) return res.status(400).json({ success: false, message: 'No audio uploaded.' });
   const ext = path.extname(req.file.originalname || '.mp3') || '.mp3';
@@ -202,8 +239,9 @@ app.post('/api/upload-music', upload.single('music'), (req, res) => {
 
 app.post('/api/tts', async (req, res) => {
   try {
-    const result = await synthesizeLine(req.body || {});
-    res.json({ success: true, audioUrl: result.audioUrl, cached: result.cached });
+    const headerKey = String(req.headers['x-elevenlabs-key'] || '').trim();
+    const result = await synthesizeLine({ ...(req.body || {}), elevenLabsKey: req.body?.elevenLabsKey || headerKey });
+    res.json({ success: true, audioUrl: result.audioUrl, cached: result.cached, provider: result.provider });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -213,13 +251,14 @@ app.post('/api/tts-batch', async (req, res) => {
   try {
     const items = Array.isArray(req.body?.items) ? req.body.items : [];
     if (!items.length) return res.status(400).json({ success: false, message: 'No dialogue items.' });
+    const batchKey = String(req.body?.elevenLabsKey || req.headers['x-elevenlabs-key'] || '').trim();
     const results = new Array(items.length);
     let cursor = 0;
     async function worker() {
       while (cursor < items.length) {
         const i = cursor++;
-        const r = await synthesizeLine(items[i]);
-        results[i] = { audioUrl: r.audioUrl, cached: r.cached };
+        const r = await synthesizeLine({ ...(items[i] || {}), elevenLabsKey: items[i]?.elevenLabsKey || batchKey });
+        results[i] = { audioUrl: r.audioUrl, cached: r.cached, provider: r.provider };
       }
     }
     await Promise.all(Array.from({ length: Math.min(2, items.length) }, () => worker()));
@@ -229,38 +268,175 @@ app.post('/api/tts-batch', async (req, res) => {
   }
 });
 
+app.post('/api/analyze-voice', upload.single('audio'), async (req, res) => {
+  let inPath = req.file?.path || '';
+  const cleanup = Boolean(req.file);
+  if (!inPath && req.body?.audioUrl) {
+    const u = String(req.body.audioUrl).split('?')[0];
+    if (u.startsWith('/uploads/')) inPath = path.join(UPLOADS_DIR, u.replace('/uploads/', ''));
+    else if (u.startsWith('/cache/voices/')) inPath = path.join(HUMAN_VOICES_DIR, u.replace('/cache/voices/', ''));
+  }
+  if (!inPath || !fs.existsSync(inPath)) {
+    return res.status(400).json({ success: false, message: 'No audio provided.' });
+  }
+  try {
+    const voiceProfile = await analyzeVoiceSample(inPath);
+    const durationSec = await probeMediaDurationSec(inPath);
+    res.json({ success: true, voiceProfile, durationSec });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  } finally {
+    if (cleanup) {
+      try { fs.unlinkSync(inPath); } catch (_) {}
+    }
+  }
+});
+
+app.post('/api/elevenlabs/voices', async (req, res) => {
+  const apiKey = String(req.body?.apiKey || req.headers['x-elevenlabs-key'] || '').trim();
+  if (!apiKey) return res.status(400).json({ success: false, message: 'ElevenLabs API key required.' });
+  try {
+    const resp = await fetch('https://api.elevenlabs.io/v1/voices', {
+      headers: { 'xi-api-key': apiKey }
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok || !Array.isArray(d.voices)) {
+      throw new Error(d.detail?.message || d.message || `ElevenLabs HTTP ${resp.status}`);
+    }
+    const list = d.voices.map((v) => ({
+      id: `el_${v.voice_id}`,
+      elevenLabsVoiceId: v.voice_id,
+      name: v.name || 'ElevenLabs Voice',
+      previewUrl: v.preview_url || '',
+      category: v.category || ''
+    }));
+    res.json({ success: true, voices: list });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/elevenlabs/clone', upload.single('audio'), async (req, res) => {
+  const apiKey = String(req.body?.apiKey || req.headers['x-elevenlabs-key'] || '').trim();
+  const name = String(req.body?.name || 'Custom Character Voice').trim();
+  if (!apiKey) return res.status(400).json({ success: false, message: 'ElevenLabs API key required.' });
+
+  let srcPath = req.file?.path || '';
+  let cleanup = Boolean(req.file);
+  if (!srcPath && req.body?.audioUrl && String(req.body.audioUrl).startsWith('/uploads/')) {
+    srcPath = path.join(UPLOADS_DIR, String(req.body.audioUrl).replace('/uploads/', ''));
+    cleanup = false;
+  }
+  if (!srcPath || !fs.existsSync(srcPath)) {
+    return res.status(400).json({ success: false, message: 'Source audio file not found for ElevenLabs clone.' });
+  }
+  try {
+    const fd = new FormData();
+    fd.append('name', name);
+    fd.append('files', new Blob([fs.readFileSync(srcPath)], { type: 'audio/mpeg' }), path.basename(srcPath));
+    const resp = await fetch('https://api.elevenlabs.io/v1/voices/add', {
+      method: 'POST',
+      headers: { 'xi-api-key': apiKey },
+      body: fd
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok || !d.voice_id) {
+      throw new Error(d.detail?.message || d.message || `ElevenLabs HTTP ${resp.status}`);
+    }
+    res.json({ success: true, voiceId: d.voice_id });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  } finally {
+    if (cleanup) {
+      try { fs.unlinkSync(srcPath); } catch (_) {}
+    }
+  }
+});
+
 const MIC_FILTERS = {
+  original: null,
   natural: 'highpass=f=85,lowpass=f=12000,acompressor=threshold=-18dB:ratio=3:attack=10:release=120,loudnorm',
   child: 'highpass=f=100,rubberband=pitch=1.28:formant=shifted,acompressor=threshold=-18dB:ratio=3:attack=8:release=100,loudnorm',
   woman: 'highpass=f=95,rubberband=pitch=1.18:formant=preserved,acompressor=threshold=-18dB:ratio=3:attack=8:release=100,loudnorm',
-  deep: 'highpass=f=65,rubberband=pitch=0.78:formant=shifted,equalizer=f=170:width_type=h:width=120:g=3,acompressor=threshold=-18dB:ratio=3.5:attack=8:release=100,loudnorm'
+  deep: 'highpass=f=65,rubberband=pitch=0.78:formant=shifted,equalizer=f=170:width_type=h:width=120:g=3,acompressor=threshold=-18dB:ratio=3.5:attack=8:release=100,loudnorm',
+  'cartoon-kid': 'highpass=f=100,rubberband=pitch=1.30:formant=shifted,acompressor=threshold=-18dB:ratio=3:attack=8:release=100,loudnorm',
+  'cartoon-boy': 'highpass=f=95,rubberband=pitch=1.20:formant=shifted,acompressor=threshold=-18dB:ratio=3:attack=8:release=100,loudnorm',
+  'cartoon-girl': 'highpass=f=110,rubberband=pitch=1.36:formant=shifted,acompressor=threshold=-18dB:ratio=3:attack=8:release=100,loudnorm',
+  'cartoon-chipmunk': 'highpass=f=145,rubberband=pitch=1.52:formant=shifted,acompressor=threshold=-18dB:ratio=3:attack=8:release=100,loudnorm',
+  'cartoon-mother': 'highpass=f=95,rubberband=pitch=1.18:formant=preserved,acompressor=threshold=-18dB:ratio=3:attack=8:release=100,loudnorm',
+  'cartoon-dadi': 'highpass=f=90,rubberband=pitch=1.08:formant=preserved,equalizer=f=2400:width_type=h:width=900:g=-2,acompressor=threshold=-18dB:ratio=3:attack=8:release=100,loudnorm',
+  'cartoon-man': 'highpass=f=85,lowpass=f=12000,acompressor=threshold=-18dB:ratio=3:attack=10:release=120,loudnorm',
+  'cartoon-dada': 'highpass=f=70,rubberband=pitch=0.86:formant=preserved,equalizer=f=180:width_type=h:width=140:g=3,acompressor=threshold=-18dB:ratio=3:attack=8:release=100,loudnorm',
+  'cartoon-seth': 'highpass=f=65,rubberband=pitch=0.76:formant=shifted,equalizer=f=160:width_type=h:width=120:g=4,acompressor=threshold=-18dB:ratio=3.5:attack=8:release=100,loudnorm'
 };
+
+app.post('/api/upload-raw-audio', upload.fields([{ name: 'audio', maxCount: 1 }, { name: 'files', maxCount: 40 }]), async (req, res) => {
+  try {
+    const incoming = [
+      ...(Array.isArray(req.files?.audio) ? req.files.audio : []),
+      ...(Array.isArray(req.files?.files) ? req.files.files : [])
+    ];
+    if (!incoming.length) return res.status(400).json({ success: false, message: 'No audio files uploaded.' });
+    const kind = String(req.body?.kind || 'bg').toLowerCase() === 'character' ? 'charlib' : 'bglib';
+    const files = [];
+    for (const f of incoming) {
+      const ext = (path.extname(f.originalname || '') || '.mp3').toLowerCase();
+      const safeExt = /\.(mp3|wav|m4a|ogg|webm|aac|flac)$/.test(ext) ? ext : '.mp3';
+      const finalName = `${kind}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}${safeExt}`;
+      const destPath = path.join(UPLOADS_DIR, finalName);
+      // Store exact uploaded audio bytes unmodified (no filtering/pitch/EQ alterations)
+      fs.renameSync(f.path, destPath);
+      const durationSec = await probeMediaDurationSec(destPath);
+      const voiceProfile = kind === 'charlib' ? await analyzeVoiceSample(destPath) : null;
+      const cleanName = path.basename(f.originalname || finalName, path.extname(f.originalname || '')) || finalName;
+      files.push({
+        id: `${kind}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: cleanName,
+        originalName: f.originalname || finalName,
+        url: `/uploads/${finalName}`,
+        durationSec,
+        voiceProfile,
+        size: f.size
+      });
+    }
+    res.json({ success: true, files });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
 
 app.post('/api/convert-voice', upload.single('audio'), (req, res) => {
   if (!req.file) return res.status(400).json({ success: false, message: 'No audio provided.' });
-  const style = String(req.body?.style || 'natural').toLowerCase();
-  const filter = MIC_FILTERS[style] || MIC_FILTERS.natural;
-  const outName = `mic_${style}_${Date.now()}.mp3`;
+  const rawStyle = String(req.body?.style || 'cartoon-man').toLowerCase();
+  const hasStyle = Object.prototype.hasOwnProperty.call(MIC_FILTERS, rawStyle);
+  const style = hasStyle ? rawStyle : 'cartoon-man';
+  const filter = MIC_FILTERS[style];
+  const outName = `mic_${style.replace(/[^a-z0-9_-]/g, '')}_${Date.now()}.mp3`;
   const outPath = path.join(HUMAN_VOICES_DIR, outName);
   const inPath = req.file.path;
 
+  const ffArgs = filter
+    ? ['-y', '-i', inPath, '-vn', '-af', filter, '-c:a', 'libmp3lame', '-b:a', '128k', outPath]
+    : ['-y', '-i', inPath, '-vn', '-c:a', 'libmp3lame', '-b:a', '128k', outPath];
+
   execFile(
     ffmpegPath,
-    ['-y', '-i', inPath, '-vn', '-af', filter, '-c:a', 'libmp3lame', '-b:a', '128k', outPath],
+    ffArgs,
     { timeout: 60000 },
-    (err) => {
+    async (err) => {
       try { fs.unlinkSync(inPath); } catch (_) {}
       if (err) return res.status(500).json({ success: false, message: err.message });
+      const voiceProfile = await analyzeVoiceSample(outPath);
       if (IS_VERCEL) {
         try {
           const b64 = fs.readFileSync(outPath).toString('base64');
           try { fs.unlinkSync(outPath); } catch (_) {}
-          return res.json({ success: true, audioUrl: `data:audio/mpeg;base64,${b64}` });
+          return res.json({ success: true, audioUrl: `data:audio/mpeg;base64,${b64}`, voiceProfile });
         } catch (readErr) {
           return res.status(500).json({ success: false, message: readErr.message });
         }
       }
-      res.json({ success: true, audioUrl: `/cache/voices/${outName}` });
+      res.json({ success: true, audioUrl: `/cache/voices/${outName}`, voiceProfile });
     }
   );
 });

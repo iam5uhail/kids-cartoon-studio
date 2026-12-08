@@ -32,7 +32,7 @@ class StoryPreviewRenderer {
         const vid = document.createElement('video');
         vid.crossOrigin = 'anonymous';
         vid.muted = true;
-        vid.loop = false;
+        vid.loop = true;
         vid.playsInline = true;
         vid.preload = 'auto';
         vid.src = url;
@@ -89,19 +89,37 @@ class StoryPreviewRenderer {
     );
   }
 
-  syncVideoPlayback(activeUrl, prevUrl, isAnimating, targetSceneSec = 0, clipDurHint = 0) {
+  syncVideoPlayback(activeUrl, prevUrl, isAnimating, targetSceneSec = 0, clipDurHint = 0, clipSpeed = 'auto', clipMode = 'boomerang', curSceneTime = 0) {
     for (const [url, media] of this.imageCache.entries()) {
       if (!(media instanceof HTMLVideoElement)) continue;
       if (url === activeUrl) {
         if (isAnimating) {
           const natDur = (Number.isFinite(media.duration) && media.duration > 0.2) ? media.duration : (Number(clipDurHint) || 0);
-          const rate = (natDur > 0.2 && targetSceneSec > natDur)
-            ? Math.max(0.25, Math.min(1.0, natDur / targetSceneSec))
-            : 1.0;
+          let rate = 1.0;
+          if (!clipSpeed || clipSpeed === 'auto') {
+            rate = (clipMode === 'delay-play')
+              ? 1.0
+              : ((natDur > 0.2 && targetSceneSec > natDur) ? Math.max(0.68, Math.min(1.0, natDur / targetSceneSec)) : 1.0);
+          } else {
+            rate = Math.max(0.45, Math.min(1.5, Number(clipSpeed) || 1.0));
+          }
+          if (clipMode === 'delay-play' && natDur > 0.2) {
+            const effClipDur = natDur / rate;
+            const delaySec = Math.max(0, targetSceneSec - effClipDur);
+            if (curSceneTime < delaySec) {
+              if (!media.paused) media.pause();
+              if (media.readyState >= 1 && media.currentTime > 0.05) {
+                try { media.currentTime = 0; } catch (_) {}
+              }
+              continue;
+            }
+          }
+          const shouldLoop = clipMode !== 'hold' && clipMode !== 'delay-play';
+          media.loop = shouldLoop;
           if (Math.abs(media.playbackRate - rate) > 0.01) {
             media.playbackRate = rate;
           }
-          if (!media.ended && media.paused) {
+          if (shouldLoop ? media.paused : (!media.ended && media.paused)) {
             media.play().catch(() => {});
           }
         } else {
@@ -387,7 +405,8 @@ class StoryPreviewRenderer {
       prevImageUrl = null, prevAnim = 'ken-burns', prevProgress = 1.0, crossfade = 1,
       watermark = null,
       showTitle = false, titleText = '', isFirstScene = false, sceneTime = 0,
-      showSubtitles = true, subtitleText = '', speakerLabel = '', badgeColor = '#6366F1'
+      showSubtitles = true, showSubtitlesOnClips = false, isClip = false,
+      subtitleText = '', speakerLabel = '', badgeColor = '#6366F1'
     } = state;
 
     const ctx = this.ctx;
@@ -436,7 +455,9 @@ class StoryPreviewRenderer {
 
     this.drawSceneEffect(effect, sceneTime, W, H);
 
-    if (showTitle && titleText && isFirstScene && sceneTime < 3.2) {
+    const allowTextOverlay = !isClip || showSubtitlesOnClips;
+
+    if (showTitle && allowTextOverlay && titleText && isFirstScene && sceneTime < 3.2) {
       ctx.save();
       const bw = W * 0.72, bh = H * 0.095, bx = (W - bw) / 2, by = H * 0.08;
       ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
@@ -450,7 +471,7 @@ class StoryPreviewRenderer {
       ctx.restore();
     }
 
-    if (showSubtitles && subtitleText && subtitleText.trim()) {
+    if (showSubtitles && allowTextOverlay && subtitleText && subtitleText.trim()) {
       ctx.save();
       const sH = H / 720;
       const fontSize = Math.round(22 * sH);
@@ -470,9 +491,10 @@ class StoryPreviewRenderer {
       ctx.stroke();
 
       if (speakerLabel && speakerLabel.trim()) {
-        const tagW = 160 * sH, tagH = 24 * sH;
+        const tagW = 164 * sH;
+        const tagH = 26 * sH;
         ctx.fillStyle = badgeColor || '#6366F1';
-        this.roundRect(ctx, sx + 14 * sH, sy - 12 * sH, tagW, tagH, 12 * sH);
+        this.roundRect(ctx, sx + 14 * sH, sy - 13 * sH, tagW, tagH, 13 * sH);
         ctx.fill();
         ctx.fillStyle = '#ffffff';
         ctx.font = `bold ${Math.round(12 * sH)}px "Trebuchet MS", sans-serif`;
