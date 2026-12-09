@@ -336,34 +336,47 @@ class StoryPreviewRenderer {
       sh: minSide
     };
     try {
-      const sz = 96;
+      const sz = 128;
       const c = document.createElement('canvas');
       c.width = sz;
       c.height = sz;
       const cctx = c.getContext('2d', { willReadFrequently: true });
       cctx.drawImage(img, 0, 0, sz, sz);
       const data = cctx.getImageData(0, 0, sz, sz).data;
-      let minX = sz, minY = sz, maxX = -1, maxY = -1, hitCount = 0;
-      for (let y = 0; y < sz; y++) {
+      const pxAt = (x, y) => {
+        const i = (y * sz + x) * 4;
+        return [data[i], data[i + 1], data[i + 2], data[i + 3]];
+      };
+      const [bgR, bgG, bgB, bgA] = pxAt(2, 2);
+      const isFg = (x, y) => {
+        const [r, g, b, a] = pxAt(x, y);
+        if (bgA < 30) return a > 30;
+        if (a <= 30) return false;
+        return Math.max(Math.abs(r - bgR), Math.abs(g - bgG), Math.abs(b - bgB)) > 32;
+      };
+      let minX = sz, maxX = -1, minY = sz, maxY = -1;
+      for (let y = Math.floor(sz * 0.42); y <= Math.ceil(sz * 0.58); y += 2) {
         for (let x = 0; x < sz; x++) {
-          const i = (y * sz + x) * 4;
-          const a = data[i + 3];
-          const r = data[i], g = data[i + 1], b = data[i + 2];
-          if (a > 28 && Math.min(r, g, b) < 234) {
-            hitCount++;
+          if (isFg(x, y)) {
             if (x < minX) minX = x;
-            if (y < minY) minY = y;
             if (x > maxX) maxX = x;
+          }
+        }
+      }
+      for (let x = Math.floor(sz * 0.42); x <= Math.ceil(sz * 0.58); x += 2) {
+        for (let y = 0; y < sz; y++) {
+          if (isFg(x, y)) {
+            if (y < minY) minY = y;
             if (y > maxY) maxY = y;
           }
         }
       }
       const bw = maxX - minX + 1;
       const bh = maxY - minY + 1;
-      if (hitCount > sz * sz * 0.04 && bw >= sz * 0.25 && bh >= sz * 0.25 && (bw < sz * 0.96 || bh < sz * 0.96)) {
+      if (bw >= sz * 0.30 && bh >= sz * 0.30) {
         const cx = ((minX + maxX + 1) / 2 / sz) * natW;
         const cy = ((minY + maxY + 1) / 2 / sz) * natH;
-        const side = Math.min(minSide, Math.max((bw / sz) * natW, (bh / sz) * natH) * 1.02);
+        const side = Math.min(minSide, Math.max((bw / sz) * natW, (bh / sz) * natH) * 0.992);
         const sx = Math.max(0, Math.min(natW - side, cx - side / 2));
         const sy = Math.max(0, Math.min(natH - side, cy - side / 2));
         img._circleCrop = { sx, sy, sw: side, sh: side };
