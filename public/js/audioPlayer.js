@@ -22,6 +22,7 @@ class AudioPlayerEngine {
     this.customMusicSource = null;
     this.sceneBgSource = null;
     this.currentVoiceSource = null;
+    this.masterVoiceSource = null;
     this.bufferCache = new Map();
     this.captureDest = null;
     this._captureWired = false;
@@ -734,7 +735,140 @@ class AudioPlayerEngine {
     });
   }
 
+  playSlice(url, startSec = 0, endSec = 0) {
+    return new Promise(async (resolve) => {
+      try {
+        this.ensureContext();
+        const buf = await this.loadBuffer(url);
+        this.stopVoice();
+        const s = Math.max(0, Math.min(buf.duration - 0.05, Number(startSec) || 0));
+        const e = endSec > s ? Math.min(buf.duration, Number(endSec)) : buf.duration;
+        const dur = Math.max(0.05, e - s);
+        const src = this.ctx.createBufferSource();
+        src.buffer = buf;
+        src.connect(this.voiceGain);
+        this.currentVoiceSource = src;
+        this.duckMusic(true);
+        src.onended = () => {
+          if (this.currentVoiceSource === src) this.currentVoiceSource = null;
+          this.duckMusic(false);
+          resolve(dur);
+        };
+        src.start(0, s, dur);
+      } catch (_) {
+        this.duckMusic(false);
+        resolve(1.0);
+      }
+    });
+  }
+
+  async startMasterVoice(url, offsetSec = 0) {
+    this.stopMasterVoice();
+    if (!url) return 0;
+    try {
+      this.ensureContext();
+      const buf = await this.loadBuffer(url);
+      const off = Math.max(0, Math.min(buf.duration, Number(offsetSec) || 0));
+      if (off >= buf.duration - 0.05) return buf.duration;
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(this.voiceGain);
+      this.masterVoiceSource = src;
+      this.duckMusic(true);
+      src.onended = () => {
+        if (this.masterVoiceSource === src) {
+          this.masterVoiceSource = null;
+          this.duckMusic(false);
+        }
+      };
+      src.start(0, off);
+      return buf.duration;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  stopMasterVoice() {
+    if (this.masterVoiceSource) {
+      try { this.masterVoiceSource.onended = null; this.masterVoiceSource.stop(); } catch (_) {}
+      this.masterVoiceSource = null;
+    }
+  }
+
+  async detectSilencesClient(url, count = 2) {
+    this.ensureContext();
+    const buf = await this.loadBuffer(url);
+    const totalDur = buf.duration || 0;
+    const n = Math.max(1, Number(count) || 1);
+    const ch = buf.getChannelData(0);
+    const sr = buf.sampleRate;
+    const step = Math.floor(sr * 0.05);
+    const silences = [];
+    let silStart = -1;
+    for (let i = 0; i < ch.length; i += step) {
+      let sum = 0;
+      const end = Math.min(ch.length, i + step);
+      for (let j = i; j < end; j++) sum += ch[j] * ch[j];
+      const rms = Math.sqrt(sum / Math.max(1, end - i));
+      const t = i / sr;
+      if (rms < 0.015) {
+        if (silStart < 0) silStart = t;
+      } else {
+        if (silStart >= 0 && (t - silStart) >= 0.28) {
+          const mid = Number(((silStart + t) / 2).toFixed(2));
+          if (mid > 0.45 && mid < totalDur - 0.45) silences.push(mid);
+        }
+        silStart = -1;
+      }
+    }
+    const cuts = [0];
+    let lastCut = 0;
+    for (let k = 1; k < n; k++) {
+      const ideal = (totalDur * k) / n;
+      const minA = lastCut + 0.45;
+      const maxA = totalDur - (n - k) * 0.45;
+      const cands = silences.filter((m) => m >= minA && m <= maxA);
+      let chosen = cands.length
+        ? cands.reduce((b, c) => (Math.abs(c - ideal) < Math.abs(b - ideal) ? c : b), cands[0])
+        : Math.min(maxA, Math.max(minA, ideal));
+      if (Math.abs(chosen - ideal) > (totalDur / n) * 0.85) chosen = Math.min(maxA, Math.max(minA, ideal));
+      chosen = Number(chosen.toFixed(2));
+      cuts.push(chosen);
+      lastCut = chosen;
+    }
+    cuts.push(Number(totalDur.toFixed(2)));
+    const segments = [];
+    for (let i = 0; i < cuts.length - 1; i++) {
+      segments.push({ startSec: cuts[i], endSec: Math.max(Number((cuts[i] + 0.1).toFixed(2)), cuts[i + 1]) });
+    }
+    return { totalDurationSec: Number(totalDur.toFixed(2)), segments };
+  }
+
+  async sliceBufferToWavBlob(url, startSec, endSec) {
+    this.ensureContext();
+    const buf = await this.loadBuffer(url);
+    const sr = buf.sampleRate;
+    const sIdx = Math.max(0, Math.floor((Number(startSec) || 0) * sr));
+    const eIdx = Math.min(buf.length, Math.max(sIdx + Math.floor(0.1 * sr), Math.floor((Number(endSec) || buf.duration) * sr)));
+    const len = eIdx - sIdx;
+    const ch = buf.getChannelData(0);
+    const out = new ArrayBuffer(44 + len * 2);
+    const v = new DataView(out);
+    const ws = (off, str) => { for (let i = 0; i < str.length; i++) v.setUint8(off + i, str.charCodeAt(i)); };
+    ws(0, 'RIFF'); v.setUint32(4, 36 + len * 2, true); ws(8, 'WAVEfmt ');
+    v.setUint32(12, 16, true); v.setUint16(16, 1, true); v.setUint16(18, 1, true);
+    v.setUint32(20, sr, true); v.setUint32(24, sr * 2, true);
+    v.setUint16(28, 2, true); v.setUint16(30, 16, true);
+    ws(32, 'data'); v.setUint32(36, len * 2, true);
+    for (let i = 0; i < len; i++) {
+      const s = Math.max(-1, Math.min(1, ch[sIdx + i]));
+      v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+    return new Blob([out], { type: 'audio/wav' });
+  }
+
   stopVoice() {
+    this.stopMasterVoice();
     if (this.currentVoiceSource) {
       try { this.currentVoiceSource.onended = null; this.currentVoiceSource.stop(); } catch (_) {}
       this.currentVoiceSource = null;

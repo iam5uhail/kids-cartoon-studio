@@ -99,9 +99,9 @@ html, body {
 
 .el-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   padding: 8px;
-  gap: 6px;
+  gap: 5px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -110,8 +110,8 @@ html, body {
   color: var(--muted);
   border: 1px solid transparent;
   border-radius: 8px;
-  padding: 8px 10px;
-  font-size: 12.5px;
+  padding: 8px 6px;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
 }

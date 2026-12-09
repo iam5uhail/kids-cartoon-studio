@@ -405,6 +405,155 @@ app.post('/api/upload-raw-audio', upload.fields([{ name: 'audio', maxCount: 1 },
   }
 });
 
+function detectSilenceMidpoints(audioPath, totalDur, noiseDb = '-32dB', minSilenceSec = 0.35) {
+  return new Promise((resolve) => {
+    if (!ffmpegPath || !fs.existsSync(ffmpegPath)) return resolve([]);
+    execFile(
+      ffmpegPath,
+      ['-loglevel', 'info', '-i', audioPath, '-af', `silencedetect=noise=${noiseDb}:d=${minSilenceSec}`, '-f', 'null', '-'],
+      { timeout: 30000, maxBuffer: 8 * 1024 * 1024 },
+      (_err, _stdout, stderr) => {
+        const txt = String(stderr || '');
+        const lines = txt.split(/\r?\n/);
+        const midpoints = [];
+        let pendingStart = null;
+        for (const l of lines) {
+          const ms = /silence_start:\s*([\d.]+)/.exec(l);
+          if (ms) {
+            pendingStart = Number(ms[1]);
+            continue;
+          }
+          const me = /silence_end:\s*([\d.]+)/.exec(l);
+          if (me) {
+            const endT = Number(me[1]);
+            const startT = pendingStart !== null ? pendingStart : Math.max(0, endT - minSilenceSec);
+            const mid = Number(((startT + endT) / 2).toFixed(2));
+            if (mid > 0.45 && mid < totalDur - 0.45) midpoints.push(mid);
+            pendingStart = null;
+          }
+        }
+        resolve(midpoints);
+      }
+    );
+  });
+}
+
+function buildSegmentsFromMidpoints(totalDur, count, midpoints = []) {
+  const n = Math.max(1, Math.min(50, Number(count) || 1));
+  if (n === 1 || totalDur <= 0.6) {
+    return [{ startSec: 0, endSec: Number(totalDur.toFixed(2)) }];
+  }
+  const cuts = [0];
+  let lastCut = 0;
+  for (let i = 1; i < n; i++) {
+    const ideal = (totalDur * i) / n;
+    const minAllow = lastCut + 0.45;
+    const maxAllow = totalDur - (n - i) * 0.45;
+    const candidates = midpoints.filter((m) => m >= minAllow && m <= maxAllow);
+    let chosen = ideal;
+    if (candidates.length) {
+      chosen = candidates.reduce((best, cur) => (Math.abs(cur - ideal) < Math.abs(best - ideal) ? cur : best), candidates[0]);
+      // Only snap to pause if reasonably near the balanced position (within 40% of a slice)
+      const sliceSpan = totalDur / n;
+      if (Math.abs(chosen - ideal) > sliceSpan * 0.85) {
+        chosen = Math.min(maxAllow, Math.max(minAllow, ideal));
+      }
+    } else {
+      chosen = Math.min(maxAllow, Math.max(minAllow, ideal));
+    }
+    chosen = Number(chosen.toFixed(2));
+    cuts.push(chosen);
+    lastCut = chosen;
+  }
+  cuts.push(Number(totalDur.toFixed(2)));
+  const out = [];
+  for (let i = 0; i < cuts.length - 1; i++) {
+    out.push({ startSec: cuts[i], endSec: Math.max(Number((cuts[i] + 0.1).toFixed(2)), cuts[i + 1]) });
+  }
+  return out;
+}
+
+app.post('/api/split-narration', upload.single('audio'), async (req, res) => {
+  let srcPath = req.file?.path || '';
+  const cleanup = Boolean(req.file);
+  try {
+    if (!srcPath && req.body?.audioUrl) {
+      const cleanUrl = String(req.body.audioUrl).split('?')[0];
+      if (cleanUrl.startsWith('/uploads/')) srcPath = path.join(UPLOADS_DIR, cleanUrl.replace('/uploads/', ''));
+      else if (cleanUrl.startsWith('/cache/')) srcPath = path.join(CACHE_DIR, cleanUrl.replace('/cache/', ''));
+    }
+    if (!srcPath || !fs.existsSync(srcPath)) {
+      return res.status(400).json({ success: false, message: 'Upload or select a full narration audio file first.' });
+    }
+
+    const totalDurationSec = await probeMediaDurationSec(srcPath);
+    if (!totalDurationSec || totalDurationSec <= 0.1) {
+      return res.status(400).json({ success: false, message: 'Could not read audio duration.' });
+    }
+
+    const mode = String(req.body?.mode || 'detect').toLowerCase();
+    const count = Math.max(1, Math.min(50, Number(req.body?.count) || 1));
+
+    if (mode === 'detect') {
+      const midpoints = await detectSilenceMidpoints(srcPath, totalDurationSec);
+      const suggestedSegments = buildSegmentsFromMidpoints(totalDurationSec, count, midpoints);
+      return res.json({ success: true, totalDurationSec, midpoints, suggestedSegments });
+    }
+
+    let rawSegs = req.body?.segments;
+    if (typeof rawSegs === 'string') {
+      try { rawSegs = JSON.parse(rawSegs); } catch (_) { rawSegs = []; }
+    }
+    if (!Array.isArray(rawSegs) || !rawSegs.length) {
+      const midpoints = await detectSilenceMidpoints(srcPath, totalDurationSec);
+      rawSegs = buildSegmentsFromMidpoints(totalDurationSec, count, midpoints);
+    }
+
+    const slices = [];
+    for (let i = 0; i < rawSegs.length; i++) {
+      const s = Math.max(0, Math.min(totalDurationSec - 0.1, Number(rawSegs[i]?.startSec ?? 0)));
+      const e = Math.max(s + 0.1, Math.min(totalDurationSec, Number(rawSegs[i]?.endSec ?? totalDurationSec)));
+      const outName = `narslice_${Date.now()}_${i + 1}_${Math.random().toString(36).slice(2, 5)}.mp3`;
+      const outPath = path.join(UPLOADS_DIR, outName);
+
+      await new Promise((resolve, reject) => {
+        execFile(
+          ffmpegPath,
+          ['-y', '-loglevel', 'error', '-ss', s.toFixed(3), '-to', e.toFixed(3), '-i', srcPath, '-vn', '-c:a', 'libmp3lame', '-b:a', '192k', outPath],
+          { timeout: 45000 },
+          (err, _so, stderr) => {
+            if (err || !fs.existsSync(outPath)) return reject(new Error(String(stderr || err?.message || 'Slice failed')));
+            resolve();
+          }
+        );
+      });
+
+      const dur = await probeMediaDurationSec(outPath);
+      let url = `/uploads/${outName}`;
+      if (IS_VERCEL) {
+        const b64 = fs.readFileSync(outPath).toString('base64');
+        try { fs.unlinkSync(outPath); } catch (_) {}
+        url = `data:audio/mpeg;base64,${b64}`;
+      }
+      slices.push({
+        index: i,
+        startSec: Number(s.toFixed(2)),
+        endSec: Number(e.toFixed(2)),
+        durationSec: dur || Number((e - s).toFixed(2)),
+        url
+      });
+    }
+
+    res.json({ success: true, totalDurationSec, slices });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  } finally {
+    if (cleanup && srcPath) {
+      try { fs.unlinkSync(srcPath); } catch (_) {}
+    }
+  }
+});
+
 app.post('/api/convert-voice', upload.single('audio'), (req, res) => {
   if (!req.file) return res.status(400).json({ success: false, message: 'No audio provided.' });
   const rawStyle = String(req.body?.style || 'cartoon-man').toLowerCase();

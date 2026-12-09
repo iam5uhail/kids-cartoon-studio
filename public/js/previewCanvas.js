@@ -101,7 +101,7 @@ class StoryPreviewRenderer {
               ? 1.0
               : ((natDur > 0.2 && targetSceneSec > natDur) ? Math.max(0.68, Math.min(1.0, natDur / targetSceneSec)) : 1.0);
           } else {
-            rate = Math.max(0.45, Math.min(1.5, Number(clipSpeed) || 1.0));
+            rate = Math.max(0.35, Math.min(2.0, Number(clipSpeed) || 1.0));
           }
           if (clipMode === 'delay-play' && natDur > 0.2) {
             const effClipDur = natDur / rate;
@@ -153,61 +153,66 @@ class StoryPreviewRenderer {
     ctx.closePath();
   }
 
-  computeCamera(anim, prog, W, H, zoomMode = 'normal') {
+  computeCamera(anim, prog, W, H, zoomMode = 'normal', animSpeed = 1.0) {
     const t = Math.max(0, Math.min(1, prog));
     const ease = t * t * (3 - 2 * t);
     const zm = zoomMode === 'close' ? 1.06 : 1.0;
+    const spd = Math.max(0.3, Math.min(2.2, Number(animSpeed) || 1.0));
+    const panScale = Math.max(1.03, 1.0 + Math.min(0.11, 0.05 * spd));
+    const panTravel = Math.min(0.09, 0.045 * spd);
 
     if (anim === 'static') return { scale: zm, panX: 0, panY: 0, rot: 0 };
-    if (anim === 'zoom-in') return { scale: (1.0 + 0.08 * ease) * zm, panX: 0, panY: -H * 0.008 * ease, rot: 0 };
-    if (anim === 'zoom-out') return { scale: (1.09 - 0.09 * ease) * zm, panX: 0, panY: 0, rot: 0 };
-    if (anim === 'pan-right') return { scale: 1.05 * zm, panX: (0.5 - ease) * W * 0.045, panY: 0, rot: 0 };
-    if (anim === 'pan-left') return { scale: 1.05 * zm, panX: (ease - 0.5) * W * 0.045, panY: 0, rot: 0 };
-    if (anim === 'tilt-up') return { scale: 1.05 * zm, panX: 0, panY: (ease - 0.5) * H * 0.045, rot: 0 };
-    if (anim === 'tilt-down') return { scale: 1.05 * zm, panX: 0, panY: (0.5 - ease) * H * 0.045, rot: 0 };
+    if (anim === 'zoom-in') return { scale: (1.0 + Math.min(0.18, 0.08 * spd) * ease) * zm, panX: 0, panY: -H * 0.008 * spd * ease, rot: 0 };
+    if (anim === 'zoom-out') return { scale: (1.0 + Math.min(0.18, 0.09 * spd) * (1 - ease)) * zm, panX: 0, panY: 0, rot: 0 };
+    if (anim === 'pan-right') return { scale: panScale * zm, panX: (0.5 - ease) * W * panTravel, panY: 0, rot: 0 };
+    if (anim === 'pan-left') return { scale: panScale * zm, panX: (ease - 0.5) * W * panTravel, panY: 0, rot: 0 };
+    if (anim === 'tilt-up') return { scale: panScale * zm, panX: 0, panY: (ease - 0.5) * H * panTravel, rot: 0 };
+    if (anim === 'tilt-down') return { scale: panScale * zm, panX: 0, panY: (0.5 - ease) * H * panTravel, rot: 0 };
     if (anim === 'handheld-walk') {
+      const f = Math.max(1, Math.round(spd * 4));
       return {
-        scale: (1.03 + 0.03 * ease) * zm,
-        panX: Math.sin(t * Math.PI * 4) * W * 0.014,
-        panY: Math.abs(Math.sin(t * Math.PI * 8)) * -H * 0.011,
-        rot: Math.sin(t * Math.PI * 4) * 0.008
+        scale: (1.03 + 0.03 * spd * ease) * zm,
+        panX: Math.sin(t * Math.PI * f) * W * 0.014,
+        panY: Math.abs(Math.sin(t * Math.PI * f * 2)) * -H * 0.011,
+        rot: Math.sin(t * Math.PI * f) * 0.008
       };
     }
     if (anim === 'heartbeat-pulse') {
-      const pulse = Math.pow(Math.max(0, Math.sin(t * Math.PI * 6)), 2);
+      const pulse = Math.pow(Math.max(0, Math.sin(t * Math.PI * Math.max(2, 6 * spd))), 2);
       return {
-        scale: (1.01 + pulse * 0.04) * zm,
-        panX: Math.sin(t * Math.PI * 3) * W * 0.009,
+        scale: (1.01 + pulse * 0.045) * zm,
+        panX: Math.sin(t * Math.PI * Math.max(1, 3 * spd)) * W * 0.009,
         panY: 0,
         rot: 0
       };
     }
     if (anim === 'dramatic-tilt') {
       return {
-        scale: (1.04 + 0.03 * ease) * zm,
-        panX: (0.5 - ease) * W * 0.028,
-        panY: -ease * H * 0.011,
-        rot: (ease - 0.5) * 0.032
+        scale: (1.04 + 0.03 * spd * ease) * zm,
+        panX: (0.5 - ease) * W * 0.028 * spd,
+        panY: -ease * H * 0.011 * spd,
+        rot: (ease - 0.5) * 0.032 * Math.min(1.5, spd)
       };
     }
     if (anim === 'float') {
+      const cyc = Math.max(1, Math.round(2 * spd));
       return {
-        scale: (1.025 + 0.02 * Math.sin(t * Math.PI * 2)) * zm,
-        panX: Math.cos(t * Math.PI * 2) * W * 0.012,
-        panY: Math.sin(t * Math.PI * 2) * H * 0.012,
-        rot: Math.sin(t * Math.PI * 2) * 0.005
+        scale: (1.025 + 0.02 * Math.sin(t * Math.PI * cyc)) * zm,
+        panX: Math.cos(t * Math.PI * cyc) * W * 0.012,
+        panY: Math.sin(t * Math.PI * cyc) * H * 0.012,
+        rot: Math.sin(t * Math.PI * cyc) * 0.005
       };
     }
     // ken-burns: starts subtle, eases smoothly to full 1.00 edge-to-edge frame
     return {
-      scale: (1.06 - 0.06 * ease) * zm,
-      panX: (0.5 - ease) * W * 0.028,
-      panY: (0.5 - ease) * H * 0.016,
-      rot: (ease - 0.5) * 0.010
+      scale: (1.0 + Math.min(0.14, 0.06 * spd) * (1 - ease)) * zm,
+      panX: (0.5 - ease) * W * Math.min(0.06, 0.028 * spd),
+      panY: (0.5 - ease) * H * Math.min(0.04, 0.016 * spd),
+      rot: (ease - 0.5) * 0.010 * Math.min(1.5, spd)
     };
   }
 
-  drawImageLayer(media, anim, prog, alpha = 1, offsetX = 0, extraScale = 1, zoomMode = 'normal') {
+  drawImageLayer(media, anim, prog, alpha = 1, offsetX = 0, extraScale = 1, zoomMode = 'normal', animSpeed = 1.0) {
     if (!media || alpha <= 0.004) return false;
     const isVid = typeof HTMLVideoElement !== 'undefined' && media instanceof HTMLVideoElement;
     const natW = isVid ? media.videoWidth : media.naturalWidth;
@@ -216,7 +221,7 @@ class StoryPreviewRenderer {
     const ctx = this.ctx;
     const W = this.width;
     const H = this.height;
-    const cam = this.computeCamera(anim, prog, W, H, zoomMode);
+    const cam = this.computeCamera(anim, prog, W, H, zoomMode, animSpeed);
     const imgRatio = natW / natH;
     const cRatio = W / H;
     const totalScale = Math.max(1.0, cam.scale) * extraScale;
@@ -401,8 +406,8 @@ class StoryPreviewRenderer {
 
   renderFrame(state) {
     const {
-      imageUrl, anim = 'ken-burns', effect = 'none', transition = 'crossfade', zoomMode = 'normal', progress = 0,
-      prevImageUrl = null, prevAnim = 'ken-burns', prevProgress = 1.0, crossfade = 1,
+      imageUrl, anim = 'ken-burns', animSpeed = 1.0, effect = 'none', transition = 'crossfade', zoomMode = 'normal', progress = 0,
+      prevImageUrl = null, prevAnim = 'ken-burns', prevAnimSpeed = 1.0, prevProgress = 1.0, crossfade = 1,
       watermark = null,
       showTitle = false, titleText = '', isFirstScene = false, sceneTime = 0,
       showSubtitles = true, showSubtitlesOnClips = false, isClip = false,
@@ -425,23 +430,46 @@ class StoryPreviewRenderer {
       const tEase = cf * cf * (3 - 2 * cf);
       const pProg = Math.max(0, Math.min(1, prevProgress + (1 - prevProgress) * 0.18 * tEase));
       if (transition === 'slide-left') {
-        const pOk = this.drawImageLayer(prevImg, prevAnim, pProg, 1, -W * tEase, 1, zoomMode);
-        const cOk = this.drawImageLayer(curImg, anim, progress, 1, W * (1 - tEase), 1, zoomMode);
+        const pOk = this.drawImageLayer(prevImg, prevAnim, pProg, 1, -W * tEase, 1, zoomMode, prevAnimSpeed);
+        const cOk = this.drawImageLayer(curImg, anim, progress, 1, W * (1 - tEase), 1, zoomMode, animSpeed);
+        drawn = pOk || cOk;
+      } else if (transition === 'slide-right') {
+        const pOk = this.drawImageLayer(prevImg, prevAnim, pProg, 1, W * tEase, 1, zoomMode, prevAnimSpeed);
+        const cOk = this.drawImageLayer(curImg, anim, progress, 1, -W * (1 - tEase), 1, zoomMode, animSpeed);
+        drawn = pOk || cOk;
+      } else if (transition === 'page-flip') {
+        const foldX = Math.max(0, Math.min(W, W * (1 - tEase)));
+        const cOk = this.drawImageLayer(curImg, anim, progress, 1, 0, 1, zoomMode, animSpeed);
+        let pOk = false;
+        if (foldX > 2) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, 0, foldX, H);
+          ctx.clip();
+          pOk = this.drawImageLayer(prevImg, prevAnim, pProg, 1, -W * tEase * 0.25, 1, zoomMode, prevAnimSpeed);
+          const shW = Math.min(42, foldX);
+          const grad = ctx.createLinearGradient(foldX - shW, 0, foldX, 0);
+          grad.addColorStop(0, 'rgba(0,0,0,0)');
+          grad.addColorStop(1, 'rgba(2,6,23,0.58)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(foldX - shW, 0, shW, H);
+          ctx.restore();
+        }
         drawn = pOk || cOk;
       } else if (transition === 'zoom-blur') {
-        const pOk = this.drawImageLayer(prevImg, prevAnim, pProg, 1 - tEase, 0, 1 + tEase * 0.08, zoomMode);
-        const cOk = this.drawImageLayer(curImg, anim, progress, tEase, 0, 1.05 - tEase * 0.05, zoomMode);
+        const pOk = this.drawImageLayer(prevImg, prevAnim, pProg, 1 - tEase, 0, 1 + tEase * 0.08, zoomMode, prevAnimSpeed);
+        const cOk = this.drawImageLayer(curImg, anim, progress, tEase, 0, 1.05 - tEase * 0.05, zoomMode, animSpeed);
         drawn = pOk || cOk;
       } else if (transition === 'dip-black') {
-        if (cf < 0.5) drawn = this.drawImageLayer(prevImg, prevAnim, pProg, 1 - cf * 2, 0, 1, zoomMode);
-        else drawn = this.drawImageLayer(curImg, anim, progress, (cf - 0.5) * 2, 0, 1, zoomMode);
+        if (cf < 0.5) drawn = this.drawImageLayer(prevImg, prevAnim, pProg, 1 - cf * 2, 0, 1, zoomMode, prevAnimSpeed);
+        else drawn = this.drawImageLayer(curImg, anim, progress, (cf - 0.5) * 2, 0, 1, zoomMode, animSpeed);
       } else {
-        const pOk = this.drawImageLayer(prevImg, prevAnim, pProg, 1, 0, 1, zoomMode);
-        const cOk = this.drawImageLayer(curImg, anim, progress, tEase, 0, 1, zoomMode);
+        const pOk = this.drawImageLayer(prevImg, prevAnim, pProg, 1, 0, 1, zoomMode, prevAnimSpeed);
+        const cOk = this.drawImageLayer(curImg, anim, progress, tEase, 0, 1, zoomMode, animSpeed);
         drawn = pOk || cOk;
       }
     } else {
-      drawn = this.drawImageLayer(curImg, anim, progress, 1, 0, 1, zoomMode);
+      drawn = this.drawImageLayer(curImg, anim, progress, 1, 0, 1, zoomMode, animSpeed);
     }
 
     if (!drawn) {

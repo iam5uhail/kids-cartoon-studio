@@ -31,11 +31,25 @@
 
   const TRANS_OPTIONS = [
     { id: 'crossfade', label: 'Smooth Crossfade' },
+    { id: 'page-flip', label: '📖 Page Flip / Book Turn' },
     { id: 'slide-left', label: 'Slide Wipe Left' },
+    { id: 'slide-right', label: 'Slide Wipe Right' },
     { id: 'zoom-blur', label: 'Zoom Dissolve' },
     { id: 'dip-black', label: 'Fade Through Black' },
     { id: 'cut', label: 'Direct Cut' }
   ];
+
+  const ANIM_SPEED_OPTIONS = [
+    { id: '0.35', label: '🐢 0.35× Ultra Slow (10s+ Dreamy)' },
+    { id: '0.5', label: '🌙 0.50× Slow Smooth Motion' },
+    { id: '0.75', label: '😌 0.75× Gentle Slow' },
+    { id: '1', label: '▶ 1.0× Normal Speed' },
+    { id: '1.35', label: '🏃 1.35× Lively Motion' },
+    { id: '1.75', label: '⚡ 1.75× Fast Sweep' }
+  ];
+
+  const VARIETY_ANIMS = ['zoom-in', 'pan-right', 'zoom-out', 'ken-burns', 'tilt-up', 'pan-left', 'float', 'tilt-down', 'dramatic-tilt', 'handheld-walk'];
+  const VARIETY_TRANS = ['page-flip', 'crossfade', 'slide-left', 'zoom-blur', 'slide-right', 'dip-black'];
 
   const BG_SOUND_OPTIONS = [
     { id: 'birds-nature', group: 'Nature', label: '🐦 Morning Birds & Forest Breeze' },
@@ -626,6 +640,7 @@
   let activeSceneTimeline = null;
   let prevUrl = null;
   let prevAnim = 'ken-burns';
+  let prevAnimSpeed = 1.0;
   let prevImgProg = 1.0;
   let curImgProg = 0.0;
   let curSlotDur = 4.0;
@@ -635,6 +650,43 @@
   let activeRec = null;
   let recKey = '';
   let libActiveRec = null;
+
+  function collectMediaUrlsFromScenes(scenes, logoUrl = '') {
+    const urls = [];
+    if (logoUrl) urls.push(logoUrl);
+    (scenes || []).forEach((s) => {
+      if (s?.imageUrl) urls.push(s.imageUrl);
+      (s?.slides || []).forEach((sl) => {
+        if (sl?.imageUrl && !urls.includes(sl.imageUrl)) urls.push(sl.imageUrl);
+      });
+    });
+    return urls;
+  }
+
+  function applyMixedAnimationsToScene(sc, seedOffset = 0) {
+    if (!sc || sc.mediaType === 'video' || isVideoUrl(sc.imageUrl)) return seedOffset;
+    let idx = seedOffset;
+    if (Array.isArray(sc.slides) && sc.slides.length) {
+      const windows = getSceneSlideWindows(sc, computeSceneTimeline(sc).totalSceneSec);
+      sc.slides.forEach((sl, j) => {
+        const anim = VARIETY_ANIMS[idx % VARIETY_ANIMS.length];
+        const trans = VARIETY_TRANS[(idx + 1) % VARIETY_TRANS.length];
+        const wDur = windows[j]?.dur || 4;
+        const spd = wDur >= 7 ? 0.5 : (wDur >= 5 ? 0.75 : 1.0);
+        sl.animation = anim;
+        sl.transition = trans;
+        sl.animSpeed = spd;
+        idx++;
+      });
+      syncScenePrimaryFromSlides(sc);
+      return idx;
+    }
+    const scDur = computeSceneTimeline(sc).totalSceneSec;
+    sc.animation = VARIETY_ANIMS[idx % VARIETY_ANIMS.length];
+    sc.transition = VARIETY_TRANS[(idx + 1) % VARIETY_TRANS.length];
+    sc.animSpeed = scDur >= 7 ? 0.5 : (scDur >= 5 ? 0.75 : 1.0);
+    return idx + 1;
+  }
 
   function esc(s) {
     return String(s || '')
@@ -767,15 +819,61 @@
     const validAud = (isMic || (isCustomVoice && playSampleDirectly) || (rawAud && (rawAud.includes('v10_') || rawAud.includes('v9_') || rawAud.startsWith('data:audio/')))) ? rawAud : null;
     const pid = mapPresetId(firstLine.presetId);
     const foundVoice = voices.find((v) => v.id === pid);
-    return {
+    const mediaType = sc.mediaType || (isVideoUrl(imageUrl) ? 'video' : 'image');
+    const isClip = mediaType === 'video' || isVideoUrl(imageUrl);
+    const defAnim = sc.animation || (isClip ? 'static' : 'ken-burns');
+    const defSpd = Math.max(0.3, Math.min(2.2, Number(sc.animSpeed) || 1.0));
+    const defTrans = sc.transition || 'crossfade';
+    const defHold = Number(sc.holdSec) > 0 ? Number(sc.holdSec) : 0;
+
+    let slides = [];
+    if (!isClip) {
+      if (Array.isArray(sc.slides) && sc.slides.length) {
+        slides = sc.slides
+          .filter((sl) => sl && (sl.imageUrl || sl.url))
+          .map((sl, i) => ({
+            id: sl.id || `sl_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+            imageUrl: sl.imageUrl || sl.url || '',
+            originalUrl: sl.originalUrl || sl.imageUrl || sl.url || '',
+            blobKey: sl.blobKey || '',
+            aiCleaned: Boolean(sl.aiCleaned),
+            cleanMode: sl.cleanMode || '',
+            animation: sl.animation || (i === 0 ? defAnim : VARIETY_ANIMS[i % VARIETY_ANIMS.length]),
+            animSpeed: Math.max(0.3, Math.min(2.2, Number(sl.animSpeed) || defSpd)),
+            transition: sl.transition || (i === 0 ? defTrans : VARIETY_TRANS[i % VARIETY_TRANS.length]),
+            holdSec: Number(sl.holdSec) > 0 ? Number(sl.holdSec) : (defHold > 0 ? Number((defHold / Math.max(1, sc.slides.length)).toFixed(1)) : 3.5)
+          }));
+      } else if (imageUrl) {
+        slides = [
+          {
+            id: `sl_${Date.now()}_0`,
+            imageUrl,
+            originalUrl,
+            blobKey: sc.blobKey || '',
+            aiCleaned,
+            cleanMode: sc.cleanMode || '',
+            animation: defAnim,
+            animSpeed: defSpd,
+            transition: defTrans,
+            holdSec: defHold > 0 ? defHold : 4.0
+          }
+        ];
+      }
+    }
+
+    const out = {
       id: sc.id || `sc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      imageUrl,
-      originalUrl,
-      blobKey: sc.blobKey || '',
-      mediaType: sc.mediaType || (isVideoUrl(imageUrl) ? 'video' : 'image'),
+      imageUrl: slides[0]?.imageUrl || imageUrl,
+      originalUrl: slides[0]?.originalUrl || originalUrl,
+      blobKey: slides[0]?.blobKey || sc.blobKey || '',
+      mediaType,
       clipDur: Number(sc.clipDur) || 0,
+      holdSec: defHold,
       clipSpeed: sc.clipSpeed || 'auto',
       clipMode: sc.clipMode || 'boomerang',
+      animSpeed: defSpd,
+      slideTimingMode: sc.slideTimingMode === 'manual' ? 'manual' : 'auto',
+      slides,
       bgSound: sc.bgSound || '',
       bgAudioUrl: sc.bgAudioUrl || '',
       bgAudioBlobKey: sc.bgAudioBlobKey || '',
@@ -783,9 +881,9 @@
       aiCleaned,
       cleanMode: sc.cleanMode || '',
       collapsed: Boolean(sc.collapsed),
-      animation: sc.animation || (isVideoUrl(imageUrl) ? 'static' : 'ken-burns'),
+      animation: defAnim,
       effect: sc.effect || 'none',
-      transition: sc.transition || 'crossfade',
+      transition: defTrans,
       lines: [
         {
           presetId: pid,
@@ -808,19 +906,148 @@
         }
       ]
     };
+    return out;
+  }
+
+  function syncScenePrimaryFromSlides(sc) {
+    if (!sc) return;
+    if (!Array.isArray(sc.slides)) sc.slides = [];
+    if (sc.mediaType === 'video' || isVideoUrl(sc.imageUrl)) return;
+    if (sc.slides.length > 0) {
+      const s0 = sc.slides[0];
+      sc.imageUrl = s0.imageUrl || '';
+      sc.originalUrl = s0.originalUrl || s0.imageUrl || '';
+      sc.blobKey = s0.blobKey || '';
+      sc.aiCleaned = Boolean(s0.aiCleaned);
+      sc.cleanMode = s0.cleanMode || '';
+      if (sc.slides.length === 1) {
+        sc.animation = s0.animation || sc.animation || 'ken-burns';
+        sc.animSpeed = Number(s0.animSpeed) || sc.animSpeed || 1.0;
+        sc.transition = s0.transition || sc.transition || 'crossfade';
+        if (Number(s0.holdSec) > 0 && Number(sc.holdSec) > 0) sc.holdSec = Number(s0.holdSec);
+      }
+    } else {
+      sc.imageUrl = '';
+      sc.originalUrl = '';
+      sc.blobKey = '';
+      sc.aiCleaned = false;
+      sc.cleanMode = '';
+    }
+  }
+
+  function getSceneSlideWindows(sc, totalSceneSec) {
+    const isClip = sc?.mediaType === 'video' || isVideoUrl(sc?.imageUrl);
+    const total = Math.max(0.6, Number(totalSceneSec) || 4.0);
+    if (isClip || !Array.isArray(sc?.slides) || sc.slides.length <= 1) {
+      const sl = sc?.slides?.[0] || null;
+      return [{
+        index: 0,
+        slide: sl,
+        imageUrl: sl?.imageUrl || sc?.imageUrl || '',
+        animation: sl?.animation || sc?.animation || 'ken-burns',
+        animSpeed: Math.max(0.3, Math.min(2.2, Number(sl?.animSpeed ?? sc?.animSpeed) || 1.0)),
+        transition: sl?.transition || sc?.transition || 'crossfade',
+        startRel: 0,
+        endRel: total,
+        dur: total
+      }];
+    }
+    const isManual = sc.slideTimingMode === 'manual';
+    const weights = sc.slides.map((sl) => (isManual ? Math.max(0.5, Number(sl.holdSec) || 3.0) : 1.0));
+    const sumW = weights.reduce((a, b) => a + b, 0) || sc.slides.length;
+    let cur = 0;
+    return sc.slides.map((sl, i) => {
+      const dur = (i === sc.slides.length - 1) ? Math.max(0.3, total - cur) : (total * (weights[i] / sumW));
+      const startRel = cur;
+      cur += dur;
+      return {
+        index: i,
+        slide: sl,
+        imageUrl: sl.imageUrl || sc.imageUrl || '',
+        animation: sl.animation || sc.animation || 'ken-burns',
+        animSpeed: Math.max(0.3, Math.min(2.2, Number(sl.animSpeed ?? sc.animSpeed) || 1.0)),
+        transition: sl.transition || sc.transition || 'crossfade',
+        startRel,
+        endRel: cur,
+        dur
+      };
+    });
+  }
+
+  function resolveActiveSlideAtTime(sc, tRel, totalSec, isAnim) {
+    const windows = getSceneSlideWindows(sc, totalSec);
+    if (!windows.length) {
+      return {
+        key: `${sc?.id || 'sc'}::0`,
+        imageUrl: sc?.imageUrl || '',
+        animation: sc?.animation || 'ken-burns',
+        animSpeed: Math.max(0.3, Math.min(2.2, Number(sc?.animSpeed) || 1.0)),
+        transition: sc?.transition || 'crossfade',
+        prog: 0,
+        slideDur: Math.max(0.6, totalSec)
+      };
+    }
+    if (windows.length === 1) {
+      const w = windows[0];
+      const dur = Math.max(0.6, w.dur);
+      const prog = isAnim
+        ? Math.min(1, Math.max(0, tRel / dur))
+        : ((tRel % Math.max(1.8, Math.min(8.5, dur))) / Math.max(1.8, Math.min(8.5, dur)));
+      return {
+        key: `${sc.id}::0`,
+        imageUrl: w.imageUrl,
+        animation: w.animation,
+        animSpeed: w.animSpeed,
+        transition: w.transition,
+        prog,
+        slideDur: dur
+      };
+    }
+    const clampedT = isAnim ? Math.min(totalSec - 0.001, Math.max(0, tRel)) : (tRel % Math.max(0.8, totalSec));
+    let active = windows[windows.length - 1];
+    for (let i = 0; i < windows.length; i++) {
+      if (clampedT < windows[i].endRel || i === windows.length - 1) {
+        active = windows[i];
+        break;
+      }
+    }
+    const localT = Math.max(0, clampedT - active.startRel);
+    return {
+      key: `${sc.id}::${active.index}`,
+      imageUrl: active.imageUrl,
+      animation: active.animation,
+      animSpeed: active.animSpeed,
+      transition: active.transition,
+      prog: Math.min(1, localT / Math.max(0.4, active.dur)),
+      slideDur: active.dur
+    };
   }
 
   function computeSceneTimeline(sc) {
     const ln = sc?.lines?.[0] || {};
+    const isClip = sc?.mediaType === 'video' || isVideoUrl(sc?.imageUrl);
+    const rawClipDur = Number(sc?.clipDur) || 0;
+    const spd = (!sc?.clipSpeed || sc.clipSpeed === 'auto') ? 1.0 : Math.max(0.35, Math.min(2.0, Number(sc.clipSpeed) || 1.0));
+    const effClipDur = (isClip && rawClipDur > 0) ? (rawClipDur / spd) : 0;
+    const hasMultiSlides = !isClip && Array.isArray(sc?.slides) && sc.slides.length >= 2;
+    const manualSlideSum = (hasMultiSlides && sc.slideTimingMode === 'manual')
+      ? sc.slides.reduce((acc, sl) => acc + Math.max(0.5, Number(sl.holdSec) || 3.0), 0)
+      : 0;
+    const customHold = manualSlideSum > 0 ? manualSlideSum : (Number(sc?.holdSec) > 0 ? Number(sc.holdSec) : 0);
+    const parallel = Boolean(project?.parallelNarration && project?.masterNarrationUrl);
     const words = String(ln.text || '').trim().split(/\s+/).filter(Boolean).length;
-    const hasSpeech = words > 0 || Boolean(ln.audioUrl);
-    const estDur = words > 0 ? Math.max(0.9, Math.min(12, words * 0.42)) : (Number(sc?.holdSec) > 0 ? Number(sc.holdSec) : (sc?.clipDur > 0 ? sc.clipDur : 2.5));
+    const hasSpeech = !parallel && (words > 0 || Boolean(ln.audioUrl));
+    const defaultImgDur = hasMultiSlides ? Math.max(4.0, sc.slides.length * 3.0) : 4.0;
+    const estDur = words > 0 ? Math.max(0.9, Math.min(12, words * 0.42)) : (customHold > 0 ? customHold : (effClipDur > 0 ? effClipDur : defaultImgDur));
     const speechDur = hasSpeech ? (ln.dur || estDur) : 0;
-    const pauseAfter = hasSpeech ? Math.min(0.50, Math.max(0.32, speechDur * 0.16)) : 0.25;
-    const baseScene = hasSpeech ? (speechDur + pauseAfter) : (sc?.clipDur > 0 ? sc.clipDur : (estDur + pauseAfter));
-    const totalSceneSec = sc?.clipDur > 0 ? Math.max(baseScene, sc.clipDur) : baseScene;
+    const pauseAfter = hasSpeech ? Math.min(0.50, Math.max(0.32, speechDur * 0.16)) : (parallel ? 0 : 0.25);
+    const baseScene = hasSpeech
+      ? Math.max(speechDur + pauseAfter, customHold)
+      : Math.max(0.8, customHold > 0 ? customHold : (effClipDur > 0 ? effClipDur : defaultImgDur));
+    const totalSceneSec = effClipDur > 0 ? Math.max(baseScene, effClipDur) : baseScene;
     return {
       totalSceneSec,
+      effClipDur,
       lineTimes: [{ startRel: 0, voiceEndRel: speechDur, endRel: totalSceneSec }]
     };
   }
@@ -834,6 +1061,21 @@
       originalUrl: imageUrl,
       mediaType: isVid ? 'video' : 'image',
       clipDur: 0,
+      holdSec: isVid ? 0 : 4.0,
+      animSpeed: 1.0,
+      slideTimingMode: 'auto',
+      slides: (!isVid && imageUrl) ? [{
+        id: `sl_${Date.now()}_0`,
+        imageUrl,
+        originalUrl: imageUrl,
+        blobKey: '',
+        aiCleaned: false,
+        cleanMode: '',
+        animation: anim,
+        animSpeed: 1.0,
+        transition: 'crossfade',
+        holdSec: 4.0
+      }] : [],
       bgSound: '',
       bgVolume: 1.2,
       aiCleaned: false,
@@ -862,6 +1104,12 @@
       musicMood: 'happy-playful',
       musicVolume: 0.80,
       duckBgUnderSpeech: false,
+      masterNarrationUrl: '',
+      masterNarrationBlobKey: '',
+      masterNarrationName: '',
+      masterNarrationDur: 0,
+      parallelNarration: false,
+      narrationSlices: [],
       customMusicUrl: null,
       showSubtitles: true,
       showSubtitlesOnClips: false,
@@ -942,7 +1190,8 @@
       const toUrl = curSc?.imageUrl || '';
       if (fromUrl && toUrl && fromUrl !== toUrl && curSc?.transition !== 'cut') {
         prevUrl = fromUrl;
-        prevAnim = prevSc?.animation || 'ken-burns';
+        prevAnim = lastSubAnim || prevSc?.animation || 'ken-burns';
+        prevAnimSpeed = lastSubAnimSpeed || Number(prevSc?.animSpeed) || 1.0;
         prevImgProg = curImgProg;
         fadeProgress = 0;
       } else {
@@ -952,6 +1201,9 @@
       sceneTime = 0;
       scenePlayStartPerf = isSceneAnimating ? performance.now() : null;
       lastSubImgUrl = toUrl;
+      lastSubImgKey = `${curSc?.id || 'sc'}::0`;
+      lastSubAnim = curSc?.animation || 'ken-burns';
+      lastSubAnimSpeed = Number(curSc?.animSpeed) || 1.0;
       lastSceneIdxSeen = selectedSceneIdx;
     } else if (lastSceneIdxSeen === -1) {
       lastSceneIdxSeen = selectedSceneIdx;
@@ -1021,6 +1273,9 @@
   }
 
   let lastSubImgUrl = '';
+  let lastSubImgKey = '';
+  let lastSubAnim = 'ken-burns';
+  let lastSubAnimSpeed = 1.0;
 
   function renderLoop(now) {
     const dt = Math.min(0.05, (now - animLast) / 1000);
@@ -1030,32 +1285,35 @@
     } else {
       sceneTime += dt;
     }
-    const transDur = Math.max(0.55, Math.min(0.88, curSlotDur * 0.42));
-    if (fadeProgress < 1) fadeProgress = Math.min(1, fadeProgress + dt / transDur);
 
     if (project && project.scenes?.length) {
       const sc = project.scenes[selectedSceneIdx] || project.scenes[0];
       const ln = sc.lines?.[0] || {};
-      const activeUrl = sc.imageUrl || '';
-
       const dur = isSceneAnimating ? activeSceneDuration : computeSceneTimeline(sc).totalSceneSec;
       curSlotDur = Math.max(0.6, dur);
-      let prog = 0;
-      if (isSceneAnimating) {
-        prog = Math.min(1, sceneTime / curSlotDur);
-      } else {
-        const idleLoop = Math.max(1.8, Math.min(6.0, curSlotDur));
-        prog = (sceneTime % idleLoop) / idleLoop;
-      }
 
-      if (lastSubImgUrl && activeUrl && lastSubImgUrl !== activeUrl && sc.transition !== 'cut') {
+      const activeSlide = resolveActiveSlideAtTime(sc, sceneTime, curSlotDur, isSceneAnimating);
+      const transDur = Math.max(0.45, Math.min(0.88, (activeSlide.slideDur || curSlotDur) * 0.40));
+      if (fadeProgress < 1) fadeProgress = Math.min(1, fadeProgress + dt / transDur);
+
+      const activeUrl = activeSlide.imageUrl || sc.imageUrl || '';
+      const activeAnim = activeSlide.animation || sc.animation || 'ken-burns';
+      const activeAnimSpd = Number(activeSlide.animSpeed) || Number(sc.animSpeed) || 1.0;
+      const activeTrans = activeSlide.transition || sc.transition || 'crossfade';
+      const prog = activeSlide.prog;
+
+      if (lastSubImgUrl && activeUrl && (lastSubImgKey !== activeSlide.key || lastSubImgUrl !== activeUrl) && activeTrans !== 'cut') {
         prevUrl = lastSubImgUrl;
-        prevAnim = sc.animation || 'ken-burns';
+        prevAnim = lastSubAnim || activeAnim;
+        prevAnimSpeed = lastSubAnimSpeed || activeAnimSpd;
         prevImgProg = curImgProg;
         fadeProgress = 0;
       }
       curImgProg = prog;
       lastSubImgUrl = activeUrl;
+      lastSubImgKey = activeSlide.key;
+      lastSubAnim = activeAnim;
+      lastSubAnimSpeed = activeAnimSpd;
 
       let subText = ln.text || '';
       let isSpeaking = false;
@@ -1071,13 +1329,15 @@
       renderer.syncVideoPlayback(activeUrl, prevUrl, isSceneAnimating, curSlotDur, sc.clipDur || 0, sc.clipSpeed || 'auto', sc.clipMode || 'boomerang', sceneTime);
       renderer.renderFrame({
         imageUrl: activeUrl,
-        anim: sc.animation || 'ken-burns',
+        anim: activeAnim,
+        animSpeed: activeAnimSpd,
         effect: sc.effect || 'none',
-        transition: sc.transition || 'crossfade',
+        transition: activeTrans,
         zoomMode: project.zoomMode === 'close' ? 'close' : 'normal',
         progress: prog,
         prevImageUrl: prevUrl,
         prevAnim,
+        prevAnimSpeed,
         prevProgress: prevImgProg,
         crossfade: fadeProgress,
         watermark: project.watermark,
@@ -1157,7 +1417,7 @@
               <input type="file" class="js-upload-img" data-sidx="${sIdx}" accept="image/*,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v" style="display:none;" />
             </label>
             ${sc.imageUrl ? `
-              <div style="display:flex;gap:6px;">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 ${isClip
                   ? `<span style="flex:1;font-size:11px;color:#93c5fd;display:inline-flex;align-items:center;">🎬 Clip ${sc.clipDur ? `(${sc.clipDur.toFixed(1)}s)` : 'Ready'}</span>`
                   : (sc.originalUrl && sc.originalUrl !== sc.imageUrl
@@ -1166,16 +1426,25 @@
                 <button type="button" class="mini-btn js-clear-img" data-sidx="${sIdx}" style="color:#fca5a5;">🗑 Remove</button>
               </div>
             ` : ''}
+            ${!isClip ? `
+              <label class="mini-btn" style="cursor:pointer;justify-content:center;background:rgba(30,58,138,0.45);border-color:rgba(96,165,250,0.35);color:#bfdbfe;padding:6px 8px;" title="Upload multiple images inside Scene ${sIdx + 1} — each image can have its own animation, speed, Page Flip / Fade transition &amp; timing">
+                🖼 ${sc.slides?.length >= 2 ? `+ Add Images (${sc.slides.length} imgs)` : '+ Add Multiple Images to Scene'}
+                <input type="file" class="js-add-slides" data-sidx="${sIdx}" multiple accept="image/*" style="display:none;" />
+              </label>
+            ` : ''}
             ${isClip ? `
-              <select class="js-clip-speed" data-sidx="${sIdx}" style="padding:5px 8px;font-size:11.5px;" title="Video clip playback speed (smooth frame-blending)">
-                <option value="auto" ${(sc.clipSpeed || 'auto') === 'auto' ? 'selected' : ''}>⚡ Speed: Auto Fit (0.68×–1×)</option>
-                <option value="1" ${String(sc.clipSpeed) === '1' ? 'selected' : ''}>▶ Speed: 1.0× Normal</option>
+              <select class="js-clip-speed" data-sidx="${sIdx}" style="padding:5px 8px;font-size:11.5px;" title="Video clip playback speed (slow or fast)">
+                <option value="auto" ${(sc.clipSpeed || 'auto') === 'auto' ? 'selected' : ''}>⚡ Speed: Auto Fit</option>
+                <option value="0.35" ${String(sc.clipSpeed) === '0.35' ? 'selected' : ''}>🐢 Speed: 0.35× Super Slow</option>
+                <option value="0.5" ${String(sc.clipSpeed) === '0.5' ? 'selected' : ''}>🌙 Speed: 0.50× Half Speed (2× Longer)</option>
+                <option value="0.65" ${String(sc.clipSpeed) === '0.65' ? 'selected' : ''}>🐢 Speed: 0.65× Smooth Slow</option>
                 <option value="0.85" ${String(sc.clipSpeed) === '0.85' ? 'selected' : ''}>🐢 Speed: 0.85× Gentle Slow</option>
-                <option value="0.7" ${String(sc.clipSpeed) === '0.7' ? 'selected' : ''}>🐢 Speed: 0.70× Cinematic Slow</option>
-                <option value="0.55" ${String(sc.clipSpeed) === '0.55' ? 'selected' : ''}>🌙 Speed: 0.55× Smooth Slow-Mo</option>
-                <option value="1.25" ${String(sc.clipSpeed) === '1.25' ? 'selected' : ''}>⏩ Speed: 1.25× Fast</option>
+                <option value="1" ${String(sc.clipSpeed) === '1' ? 'selected' : ''}>▶ Speed: 1.0× Normal</option>
+                <option value="1.25" ${String(sc.clipSpeed) === '1.25' ? 'selected' : ''}>⏩ Speed: 1.25× Slightly Fast</option>
+                <option value="1.5" ${String(sc.clipSpeed) === '1.5' ? 'selected' : ''}>⏩ Speed: 1.5× Fast</option>
+                <option value="2" ${String(sc.clipSpeed) === '2' ? 'selected' : ''}>⚡ Speed: 2.0× Double Speed</option>
               </select>
-              <select class="js-clip-mode" data-sidx="${sIdx}" style="padding:5px 8px;font-size:11.5px;" title="Behavior if dialogue is longer than clip">
+              <select class="js-clip-mode" data-sidx="${sIdx}" style="padding:5px 8px;font-size:11.5px;" title="Behavior if dialogue/scene is longer than clip">
                 <option value="delay-play" ${sc.clipMode === 'delay-play' ? 'selected' : ''}>⏳ Hold 1st Frame → Play Clip Once at End</option>
                 <option value="hold" ${sc.clipMode === 'hold' ? 'selected' : ''}>▶ Play Once First → Hold Last Frame</option>
                 <option value="boomerang" ${(sc.clipMode || 'boomerang') === 'boomerang' ? 'selected' : ''}>🔁 Boomerang (Forward ⇄ Back)</option>
@@ -1183,9 +1452,19 @@
               </select>
               <button type="button" class="mini-btn js-split-still" data-sidx="${sIdx}" style="background:#1e3a8a;color:#dbeafe;padding:5px 8px;justify-content:center;" title="Create a still image scene from Frame 1 for Narrator BEFORE this clip runs">📸 Add Narrator Still Before Clip</button>
             ` : ''}
+            <div style="display:flex;align-items:center;gap:6px;padding:4px 7px;border-radius:7px;background:rgba(15,23,42,0.78);border:1px solid rgba(148,163,184,0.22);" title="${isClip ? 'Optional minimum duration override (sec). Leave blank to follow clip speed or voice.' : (sc.slides?.length >= 2 && sc.slideTimingMode === 'manual' ? 'Total scene duration follows sum of Manual Image Sec below (or voice if longer)' : 'How many seconds this scene shows (e.g. 10 for slow 10s showcase)')}">
+              <span style="font-size:11px;color:#cbd5e1;font-weight:600;white-space:nowrap;">⏱ ${isClip ? 'Min Sec' : 'Img Sec'}:</span>
+              <input type="number" class="js-hold-sec" data-sidx="${sIdx}" min="0" max="120" step="0.5" value="${Number(sc.holdSec) > 0 ? Number(sc.holdSec) : ''}" placeholder="${isClip ? 'Auto' : '4.0'}" ${(!isClip && sc.slides?.length >= 2 && sc.slideTimingMode === 'manual') ? 'disabled title="Calculated from Manual Sec per image below"' : ''} style="width:62px;padding:3px 6px;font-size:11.5px;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:6px;" />
+              <span class="js-scene-total-sec" data-sidx="${sIdx}" style="font-size:10.5px;color:#38bdf8;font-weight:700;margin-left:auto;white-space:nowrap;">${computeSceneTimeline(sc).totalSceneSec.toFixed(1)}s</span>
+            </div>
             <select class="js-anim" data-sidx="${sIdx}" style="padding:6px 8px;font-size:12px;">
               ${ANIM_OPTIONS.map((a) => `<option value="${a.id}" ${a.id === sc.animation ? 'selected' : ''}>${esc(a.label)}</option>`).join('')}
             </select>
+            ${!isClip ? `
+              <select class="js-anim-speed" data-sidx="${sIdx}" style="padding:5px 8px;font-size:11.5px;" title="How slow or fast the camera zooms/pans across the image">
+                ${ANIM_SPEED_OPTIONS.map((sp) => `<option value="${sp.id}" ${Math.abs(Number(sc.animSpeed || 1) - Number(sp.id)) < 0.08 ? 'selected' : ''}>${esc(sp.label)}</option>`).join('')}
+              </select>
+            ` : ''}
             <select class="js-effect" data-sidx="${sIdx}" style="padding:5px 8px;font-size:11.5px;">
               ${EFFECT_OPTIONS.map((ef) => `<option value="${ef.id}" ${ef.id === (sc.effect || 'none') ? 'selected' : ''}>${esc(ef.label)}</option>`).join('')}
             </select>
@@ -1236,6 +1515,52 @@
               </div>
               <textarea class="js-dialogue" data-sidx="${sIdx}" rows="4" placeholder="Write dialogue / subtitles spoken while Scene ${sIdx + 1} is shown...">${esc(ln.text || '')}</textarea>
             </div>
+            ${(!isClip && Array.isArray(sc.slides) && sc.slides.length >= 2) ? (() => {
+              const wins = getSceneSlideWindows(sc, computeSceneTimeline(sc).totalSceneSec);
+              const isManual = sc.slideTimingMode === 'manual';
+              return `
+                <div style="margin-top:8px;padding:8px 10px;border-radius:9px;background:rgba(15,23,42,0.85);border:1px solid rgba(56,189,248,0.24);display:flex;flex-direction:column;gap:6px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                    <span style="font-size:11.5px;font-weight:700;color:#7dd3fc;">🎞 Multi-Image Sequence (${sc.slides.length} images in Scene ${sIdx + 1})</span>
+                    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                      <select class="js-slide-timing-mode" data-sidx="${sIdx}" style="width:auto;padding:3px 8px;font-size:11px;background:#0b1220;color:#f8fafc;border:1px solid #334155;border-radius:6px;" title="Auto splits scene time evenly across images; Manual lets you set exact seconds per image">
+                        <option value="auto" ${!isManual ? 'selected' : ''}>🔄 Auto Split (${(computeSceneTimeline(sc).totalSceneSec / sc.slides.length).toFixed(1)}s each)</option>
+                        <option value="manual" ${isManual ? 'selected' : ''}>⏱ Manual Sec per Image</option>
+                      </select>
+                      <button type="button" class="mini-btn js-mix-scene-slides" data-sidx="${sIdx}" style="background:#312e81;color:#e0e7ff;padding:3px 8px;font-size:11px;" title="Give each image a different Zoom/Pan/Page Flip/Fade style">✨ Mix Slides</button>
+                    </div>
+                  </div>
+                  ${sc.slides.map((sl, slIdx) => {
+                    const winDur = wins[slIdx]?.dur || 3.0;
+                    return `
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:5px 7px;border-radius:7px;background:#0b1220;border:1px solid rgba(148,163,184,0.16);">
+                        <img src="${esc(sl.imageUrl)}" alt="Img ${slIdx + 1}" style="width:48px;height:30px;object-fit:cover;border-radius:5px;border:1px solid #334155;flex-shrink:0;" />
+                        <span style="font-size:11px;font-weight:700;color:#93c5fd;min-width:34px;">#${slIdx + 1}</span>
+                        <select class="js-slide-anim" data-sidx="${sIdx}" data-slidx="${slIdx}" style="width:auto;max-width:175px;padding:3px 6px;font-size:11px;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:6px;">
+                          ${ANIM_OPTIONS.filter((a) => a.id !== 'static' || sl.animation === 'static').map((a) => `<option value="${a.id}" ${a.id === (sl.animation || 'ken-burns') ? 'selected' : ''}>${esc(a.label)}</option>`).join('')}
+                        </select>
+                        <select class="js-slide-spd" data-sidx="${sIdx}" data-slidx="${slIdx}" style="width:auto;max-width:120px;padding:3px 6px;font-size:11px;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:6px;">
+                          ${ANIM_SPEED_OPTIONS.map((sp) => `<option value="${sp.id}" ${Math.abs(Number(sl.animSpeed || 1) - Number(sp.id)) < 0.08 ? 'selected' : ''}>${esc(sp.label.split(' ')[0] + ' ' + sp.label.split(' ')[1])}</option>`).join('')}
+                        </select>
+                        <select class="js-slide-trans" data-sidx="${sIdx}" data-slidx="${slIdx}" style="width:auto;max-width:140px;padding:3px 6px;font-size:11px;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:6px;">
+                          ${TRANS_OPTIONS.map((t) => `<option value="${t.id}" ${t.id === (sl.transition || 'crossfade') ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}
+                        </select>
+                        ${isManual ? `
+                          <input type="number" class="js-slide-sec" data-sidx="${sIdx}" data-slidx="${slIdx}" min="0.5" max="60" step="0.5" value="${Number(sl.holdSec) > 0 ? Number(sl.holdSec) : 3.0}" style="width:56px;padding:3px 5px;font-size:11px;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:6px;" title="Exact seconds for Image #${slIdx + 1}" />
+                        ` : `
+                          <span class="js-slide-auto-lbl" data-sidx="${sIdx}" data-slidx="${slIdx}" style="font-size:11px;color:#38bdf8;font-weight:600;padding:0 4px;">${winDur.toFixed(1)}s</span>
+                        `}
+                        <div style="margin-left:auto;display:flex;gap:3px;">
+                          <button type="button" class="mini-btn js-slide-move" data-sidx="${sIdx}" data-slidx="${slIdx}" data-dir="-1" style="padding:2px 6px;">↑</button>
+                          <button type="button" class="mini-btn js-slide-move" data-sidx="${sIdx}" data-slidx="${slIdx}" data-dir="1" style="padding:2px 6px;">↓</button>
+                          <button type="button" class="mini-btn js-slide-del" data-sidx="${sIdx}" data-slidx="${slIdx}" style="padding:2px 6px;color:#fca5a5;">✕</button>
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              `;
+            })() : ''}
           </div>
         </div>
       `;
@@ -1245,6 +1570,7 @@
 
     updateToggleAllBtn();
     wireSceneEvents();
+    if (typeof renderNarrationPanel === 'function') renderNarrationPanel();
   }
 
   function clearDropIndicators() {
@@ -1396,7 +1722,23 @@
           sc.clipDur = Number(d.clipDurationSec) || 0;
           sc.aiCleaned = (serverlessMode || isVid) ? false : Boolean(cleanFlag);
           sc.cleanMode = (serverlessMode || isVid) ? '' : (cleanFlag ? 'delogo' : '');
-          if (isVid) sc.animation = 'static';
+          if (isVid) {
+            sc.animation = 'static';
+            sc.slides = [];
+          } else {
+            sc.slides = [{
+              id: `sl_${Date.now()}_0`,
+              imageUrl: d.url,
+              originalUrl: d.originalUrl || d.url,
+              blobKey: d.blobKey || '',
+              aiCleaned: sc.aiCleaned,
+              cleanMode: sc.cleanMode,
+              animation: sc.animation || 'ken-burns',
+              animSpeed: Number(sc.animSpeed) || 1.0,
+              transition: sc.transition || 'crossfade',
+              holdSec: Number(sc.holdSec) > 0 ? Number(sc.holdSec) : 4.0
+            }];
+          }
           renderer.registerMediaType(d.url, sc.mediaType);
           await renderer.preloadUrls([d.url]);
           saveProject();
@@ -1418,6 +1760,7 @@
         sc.imageUrl = '';
         sc.originalUrl = '';
         sc.blobKey = '';
+        sc.slides = [];
         sc.mediaType = 'image';
         sc.clipDur = 0;
         sc.aiCleaned = false;
@@ -1443,6 +1786,11 @@
           sc.imageUrl = d.url;
           sc.aiCleaned = true;
           sc.cleanMode = 'delogo';
+          if (Array.isArray(sc.slides) && sc.slides[0]) {
+            sc.slides[0].imageUrl = d.url;
+            sc.slides[0].aiCleaned = true;
+            sc.slides[0].cleanMode = 'delogo';
+          }
           await renderer.preloadUrls([d.url]);
           saveProject();
           renderSceneCards();
@@ -1461,6 +1809,10 @@
         if (!sc.originalUrl) return;
         sc.imageUrl = sc.originalUrl;
         sc.aiCleaned = true;
+        if (Array.isArray(sc.slides) && sc.slides[0]) {
+          sc.slides[0].imageUrl = sc.originalUrl;
+          sc.slides[0].aiCleaned = true;
+        }
         await renderer.preloadUrls([sc.imageUrl]);
         saveProject();
         renderSceneCards();
@@ -1474,6 +1826,203 @@
         const sIdx = Number(e.target.dataset.sidx);
         project.scenes[sIdx].clipSpeed = e.target.value;
         saveProject();
+        const badge = document.querySelector(`.js-scene-total-sec[data-sidx="${sIdx}"]`);
+        if (badge) badge.textContent = computeSceneTimeline(project.scenes[sIdx]).totalSceneSec.toFixed(1) + 's';
+        if (typeof renderNarrationPanel === 'function') renderNarrationPanel();
+      });
+    });
+
+    document.querySelectorAll('.js-add-slides').forEach((inp) => {
+      inp.addEventListener('change', async (e) => {
+        const sIdx = Number(e.target.dataset.sidx);
+        const files = Array.from(e.target.files || []).filter((f) => String(f.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name || ''));
+        if (!files.length) return;
+        const cleanFlag = document.getElementById('auto_clean_ai_mark')?.checked ? '?cleanAiCorner=1' : '';
+        try {
+          toast(`Adding ${files.length} image(s) to Scene ${sIdx + 1}...`);
+          let uploadedFiles;
+          if (serverlessMode) {
+            uploadedFiles = [];
+            for (const f of files) uploadedFiles.push(await storeLocalMediaFile(f));
+          } else {
+            const fd = new FormData();
+            files.forEach((f) => fd.append('files', f));
+            const r = await fetch(`/api/upload-media-batch${cleanFlag}`, { method: 'POST', body: fd });
+            const d = await r.json();
+            if (!d.success) throw new Error(d.message);
+            uploadedFiles = d.files;
+          }
+          const sc = project.scenes[sIdx];
+          if (!Array.isArray(sc.slides)) sc.slides = [];
+          if (!sc.slides.length && sc.imageUrl && sc.mediaType !== 'video') {
+            sc.slides.push({
+              id: `sl_${Date.now()}_0`,
+              imageUrl: sc.imageUrl,
+              originalUrl: sc.originalUrl || sc.imageUrl,
+              blobKey: sc.blobKey || '',
+              aiCleaned: Boolean(sc.aiCleaned),
+              cleanMode: sc.cleanMode || '',
+              animation: sc.animation || 'zoom-in',
+              animSpeed: Number(sc.animSpeed) || 0.75,
+              transition: sc.transition || 'crossfade',
+              holdSec: Number(sc.holdSec) > 0 ? Number(sc.holdSec) : 3.5
+            });
+          }
+          const baseIdx = sc.slides.length;
+          const addedUrls = [];
+          uploadedFiles.forEach((f, idx) => {
+            const k = baseIdx + idx;
+            const slideUrl = f.url;
+            addedUrls.push(slideUrl);
+            renderer.registerMediaType(slideUrl, 'image');
+            sc.slides.push({
+              id: `sl_${Date.now()}_${k}_${Math.random().toString(36).slice(2, 5)}`,
+              imageUrl: slideUrl,
+              originalUrl: f.originalUrl || slideUrl,
+              blobKey: f.blobKey || '',
+              aiCleaned: serverlessMode ? false : Boolean(cleanFlag),
+              cleanMode: serverlessMode ? '' : (cleanFlag ? 'delogo' : ''),
+              animation: VARIETY_ANIMS[k % VARIETY_ANIMS.length],
+              animSpeed: k % 2 === 0 ? 0.65 : 0.9,
+              transition: VARIETY_TRANS[(k + 1) % VARIETY_TRANS.length],
+              holdSec: 3.5
+            });
+          });
+          syncScenePrimaryFromSlides(sc);
+          await renderer.preloadUrls(addedUrls);
+          saveProject();
+          renderSceneCards();
+          selectScene(sIdx);
+          toast(`Added ${addedUrls.length} image(s) with varied animations & transitions to Scene ${sIdx + 1}!`);
+        } catch (err) {
+          toast('Multi-image upload failed: ' + err.message, 5000);
+        } finally {
+          e.target.value = '';
+        }
+      });
+    });
+
+    document.querySelectorAll('.js-slide-timing-mode').forEach((el) => {
+      el.addEventListener('change', (e) => {
+        const sIdx = Number(e.target.dataset.sidx);
+        project.scenes[sIdx].slideTimingMode = e.target.value === 'manual' ? 'manual' : 'auto';
+        saveProject();
+        renderSceneCards();
+        selectScene(sIdx);
+      });
+    });
+
+    document.querySelectorAll('.js-mix-scene-slides').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sIdx = Number(btn.dataset.sidx);
+        applyMixedAnimationsToScene(project.scenes[sIdx], sIdx * 3);
+        saveProject();
+        renderSceneCards();
+        selectScene(sIdx);
+        toast(`Applied varied Zoom / Pan / Page Flip / Fade mix to Scene ${sIdx + 1}!`);
+      });
+    });
+
+    document.querySelectorAll('.js-slide-anim').forEach((el) => {
+      el.addEventListener('change', (e) => {
+        const sIdx = Number(e.target.dataset.sidx);
+        const slIdx = Number(e.target.dataset.slidx);
+        const sl = project.scenes[sIdx]?.slides?.[slIdx];
+        if (!sl) return;
+        sl.animation = e.target.value;
+        syncScenePrimaryFromSlides(project.scenes[sIdx]);
+        saveProject();
+        selectScene(sIdx);
+      });
+    });
+
+    document.querySelectorAll('.js-slide-spd').forEach((el) => {
+      el.addEventListener('change', (e) => {
+        const sIdx = Number(e.target.dataset.sidx);
+        const slIdx = Number(e.target.dataset.slidx);
+        const sl = project.scenes[sIdx]?.slides?.[slIdx];
+        if (!sl) return;
+        sl.animSpeed = Number(e.target.value) || 1.0;
+        syncScenePrimaryFromSlides(project.scenes[sIdx]);
+        saveProject();
+      });
+    });
+
+    document.querySelectorAll('.js-slide-trans').forEach((el) => {
+      el.addEventListener('change', (e) => {
+        const sIdx = Number(e.target.dataset.sidx);
+        const slIdx = Number(e.target.dataset.slidx);
+        const sl = project.scenes[sIdx]?.slides?.[slIdx];
+        if (!sl) return;
+        sl.transition = e.target.value;
+        syncScenePrimaryFromSlides(project.scenes[sIdx]);
+        saveProject();
+      });
+    });
+
+    document.querySelectorAll('.js-slide-sec').forEach((el) => {
+      el.addEventListener('input', (e) => {
+        const sIdx = Number(e.target.dataset.sidx);
+        const slIdx = Number(e.target.dataset.slidx);
+        const sc = project.scenes[sIdx];
+        const sl = sc?.slides?.[slIdx];
+        if (!sl) return;
+        sl.holdSec = Math.max(0.5, Math.min(60, Number(e.target.value) || 0.5));
+        const badge = document.querySelector(`.js-scene-total-sec[data-sidx="${sIdx}"]`);
+        if (badge) badge.textContent = computeSceneTimeline(sc).totalSceneSec.toFixed(1) + 's';
+        saveProject();
+        if (typeof renderNarrationPanel === 'function') renderNarrationPanel();
+      });
+    });
+
+    document.querySelectorAll('.js-slide-move').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sIdx = Number(btn.dataset.sidx);
+        const slIdx = Number(btn.dataset.slidx);
+        const target = slIdx + Number(btn.dataset.dir);
+        const sc = project.scenes[sIdx];
+        if (!sc?.slides || target < 0 || target >= sc.slides.length) return;
+        [sc.slides[slIdx], sc.slides[target]] = [sc.slides[target], sc.slides[slIdx]];
+        syncScenePrimaryFromSlides(sc);
+        saveProject();
+        renderSceneCards();
+        selectScene(sIdx);
+      });
+    });
+
+    document.querySelectorAll('.js-slide-del').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sIdx = Number(btn.dataset.sidx);
+        const slIdx = Number(btn.dataset.slidx);
+        const sc = project.scenes[sIdx];
+        if (!sc?.slides || sc.slides.length <= 1) {
+          toast('At least 1 image stays in the scene — use Remove on the left to clear all.');
+          return;
+        }
+        sc.slides.splice(slIdx, 1);
+        syncScenePrimaryFromSlides(sc);
+        saveProject();
+        renderSceneCards();
+        selectScene(sIdx);
+      });
+    });
+
+    document.querySelectorAll('.js-hold-sec').forEach((el) => {
+      el.addEventListener('input', (e) => {
+        const sIdx = Number(e.target.dataset.sidx);
+        const sc = project.scenes[sIdx];
+        const val = Number(e.target.value);
+        sc.holdSec = val > 0 ? Math.min(120, val) : 0;
+        const badge = document.querySelector(`.js-scene-total-sec[data-sidx="${sIdx}"]`);
+        const total = computeSceneTimeline(sc).totalSceneSec;
+        if (badge) badge.textContent = total.toFixed(1) + 's';
+        document.querySelectorAll(`.js-slide-auto-lbl[data-sidx="${sIdx}"]`).forEach((lbl) => {
+          const wins = getSceneSlideWindows(sc, total);
+          const w = wins[Number(lbl.dataset.slidx)];
+          if (w) lbl.textContent = w.dur.toFixed(1) + 's';
+        });
+        saveProject();
+        if (typeof renderNarrationPanel === 'function') renderNarrationPanel();
       });
     });
 
@@ -1541,9 +2090,23 @@
     document.querySelectorAll('.js-anim').forEach((el) => {
       el.addEventListener('change', (e) => {
         const sIdx = Number(e.target.dataset.sidx);
-        project.scenes[sIdx].animation = e.target.value;
+        const sc = project.scenes[sIdx];
+        sc.animation = e.target.value;
+        if (Array.isArray(sc.slides) && sc.slides.length === 1) sc.slides[0].animation = e.target.value;
         saveProject();
         selectScene(sIdx);
+      });
+    });
+
+    document.querySelectorAll('.js-anim-speed').forEach((el) => {
+      el.addEventListener('change', (e) => {
+        const sIdx = Number(e.target.dataset.sidx);
+        const sc = project.scenes[sIdx];
+        const spd = Number(e.target.value) || 1.0;
+        sc.animSpeed = spd;
+        if (Array.isArray(sc.slides)) sc.slides.forEach((sl) => { sl.animSpeed = spd; });
+        saveProject();
+        if (Array.isArray(sc.slides) && sc.slides.length >= 2) renderSceneCards();
       });
     });
 
@@ -1558,7 +2121,10 @@
 
     document.querySelectorAll('.js-trans').forEach((el) => {
       el.addEventListener('change', (e) => {
-        project.scenes[Number(e.target.dataset.sidx)].transition = e.target.value;
+        const sIdx = Number(e.target.dataset.sidx);
+        const sc = project.scenes[sIdx];
+        sc.transition = e.target.value;
+        if (Array.isArray(sc.slides) && sc.slides.length === 1) sc.slides[0].transition = e.target.value;
         saveProject();
       });
     });
@@ -1823,6 +2389,9 @@
           activeSceneTimeline = computeSceneTimeline(sc);
           activeSceneDuration = activeSceneTimeline.totalSceneSec;
           lastSubImgUrl = sc.imageUrl || '';
+          lastSubImgKey = `${sc.id}::0`;
+          lastSubAnim = sc.slides?.[0]?.animation || sc.animation || 'ken-burns';
+          lastSubAnimSpeed = Number(sc.slides?.[0]?.animSpeed ?? sc.animSpeed) || 1.0;
           prevUrl = null;
           fadeProgress = 1;
           renderer.resetClipAtStart(sc.imageUrl);
@@ -1946,6 +2515,7 @@
   }
 
   async function prepPlaybackAudio(scenesSubset) {
+    if (project?.parallelNarration && project?.masterNarrationUrl) return;
     const missing = [];
     scenesSubset.forEach((sc) => (sc.lines || []).forEach((ln) => {
       const needsSynth = !isValidVoiceAudio(ln);
@@ -2026,8 +2596,7 @@
     if (!opts.skipPrep) {
       setProgress(true, 'Generating voices & preloading images...', 10);
       try {
-        const allUrls = [project.watermark?.logoUrl];
-        subset.forEach((s) => allUrls.push(s.imageUrl));
+        const allUrls = collectMediaUrlsFromScenes(subset, project.watermark?.logoUrl);
         await Promise.all([prepPlaybackAudio(subset), renderer.preloadUrls(allUrls)]);
       } catch (err) {
         isPlaying = false;
@@ -2043,6 +2612,18 @@
     if (typeof opts.onBeforePlay === 'function') {
       await opts.onBeforePlay();
       if (stopRequested) { setProgress(false); return; }
+    }
+
+    const isParallel = Boolean(project?.parallelNarration && project?.masterNarrationUrl);
+    let masterDur = 0;
+    let parallelPlayStartPerf = null;
+    if (isParallel) {
+      let startOffset = 0;
+      for (let k = 0; k < startIdx; k++) {
+        startOffset += computeSceneTimeline(project.scenes[k]).totalSceneSec;
+      }
+      parallelPlayStartPerf = performance.now();
+      masterDur = await audio.startMasterVoice(project.masterNarrationUrl, startOffset);
     }
 
     const defaultMood = project.musicMood || 'happy-playful';
@@ -2068,6 +2649,9 @@
       }
       if (sIdx === startIdx) {
         lastSubImgUrl = sc.imageUrl || '';
+        lastSubImgKey = `${sc.id}::0`;
+        lastSubAnim = sc.slides?.[0]?.animation || sc.animation || 'ken-burns';
+        lastSubAnimSpeed = Number(sc.slides?.[0]?.animSpeed ?? sc.animSpeed) || 1.0;
         prevUrl = null;
         fadeProgress = 1;
       }
@@ -2081,7 +2665,7 @@
       setProgress(true, `Playing Scene ${sIdx + 1}/${project.scenes.length}`, pct);
 
       let spokenDur = 0;
-      if (ln.audioUrl && !stopRequested) {
+      if (!isParallel && ln.audioUrl && !stopRequested) {
         spokenDur = await audio.playUrl(ln.audioUrl);
         const pauseMs = Math.min(500, Math.max(320, spokenDur * 160));
         const extraClipMs = Math.max(0, (tl.totalSceneSec - spokenDur) * 1000);
@@ -2089,8 +2673,16 @@
           await new Promise((r) => setTimeout(r, Math.max(pauseMs, extraClipMs)));
         }
       } else {
-        const waitMs = Math.max(800, tl.totalSceneSec * 1000);
+        const waitMs = Math.max(500, tl.totalSceneSec * 1000);
         await new Promise((r) => setTimeout(r, waitMs));
+      }
+    }
+
+    if (isParallel && !stopRequested && startIdx === 0 && endIdx === project.scenes.length - 1 && masterDur > 0 && parallelPlayStartPerf !== null) {
+      const elapsedSec = (performance.now() - parallelPlayStartPerf) / 1000;
+      const remMs = (masterDur - elapsedSec) * 1000;
+      if (remMs > 120) {
+        await new Promise((r) => setTimeout(r, remMs));
       }
     }
 
@@ -2128,14 +2720,16 @@
       await audio.ensureContext();
       const subset = project.scenes.slice(startIdx, endIdx + 1);
       setProgress(true, `Preparing voices & media for ${label}...`, 8);
-      const allUrls = [project.watermark?.logoUrl];
-      subset.forEach((s) => allUrls.push(s.imageUrl));
+      const allUrls = collectMediaUrlsFromScenes(subset, project.watermark?.logoUrl);
       await Promise.all([prepPlaybackAudio(subset), renderer.preloadUrls(allUrls)]);
 
       // Reset Scene start state and pre-warm silent audio capture stream BEFORE MediaRecorder starts
       const firstSc = project.scenes[startIdx];
       if (firstSc) {
         lastSubImgUrl = firstSc.imageUrl || '';
+        lastSubImgKey = `${firstSc.id}::0`;
+        lastSubAnim = firstSc.slides?.[0]?.animation || firstSc.animation || 'ken-burns';
+        lastSubAnimSpeed = Number(firstSc.slides?.[0]?.animSpeed ?? firstSc.animSpeed) || 1.0;
         prevUrl = null;
         fadeProgress = 1;
         renderer.resetClipAtStart(firstSc.imageUrl);
@@ -2493,32 +3087,56 @@
         uploadedFiles = d.files;
       }
       const onlyOneEmpty = project.scenes.length === 1 && !project.scenes[0].imageUrl && !project.scenes[0].lines[0]?.text;
-      const varietyCycle = ['ken-burns', 'pan-right', 'tilt-up', 'handheld-walk', 'dramatic-tilt', 'pan-left', 'zoom-out', 'float'];
       const newScenes = uploadedFiles.map((f, idx) => {
         const isVid = f.mediaType === 'video' || isVideoUrl(f.url);
-        const sc = emptyScene(f.url, isVid ? 'static' : varietyCycle[idx % varietyCycle.length]);
+        const anim = isVid ? 'static' : VARIETY_ANIMS[idx % VARIETY_ANIMS.length];
+        const trans = VARIETY_TRANS[(idx + 1) % VARIETY_TRANS.length];
+        const spd = isVid ? 1.0 : (idx % 2 === 0 ? 0.75 : 1.0);
+        const sc = emptyScene(f.url, anim);
         sc.originalUrl = f.originalUrl || f.url;
         sc.blobKey = f.blobKey || '';
         sc.mediaType = isVid ? 'video' : 'image';
         sc.clipDur = Number(f.clipDurationSec) || 0;
+        sc.animSpeed = spd;
+        sc.transition = trans;
         sc.aiCleaned = (serverlessMode || isVid) ? false : Boolean(cleanFlag);
         sc.cleanMode = (serverlessMode || isVid) ? '' : (cleanFlag ? 'delogo' : '');
+        if (!isVid && sc.slides?.[0]) {
+          sc.slides[0].originalUrl = sc.originalUrl;
+          sc.slides[0].blobKey = sc.blobKey;
+          sc.slides[0].animSpeed = spd;
+          sc.slides[0].transition = trans;
+          sc.slides[0].aiCleaned = sc.aiCleaned;
+          sc.slides[0].cleanMode = sc.cleanMode;
+        }
         renderer.registerMediaType(f.url, sc.mediaType);
         return sc;
       });
       project.scenes = onlyOneEmpty ? newScenes : [...project.scenes, ...newScenes];
-      await renderer.preloadUrls(newScenes.map((s) => s.imageUrl));
+      await renderer.preloadUrls(collectMediaUrlsFromScenes(newScenes));
       saveProject();
       renderSceneCards();
       const firstNewIdx = project.scenes.length - newScenes.length;
       selectScene(firstNewIdx);
       document.querySelector(`.scene-card[data-sidx="${firstNewIdx}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      toast(`Added ${newScenes.length} scenes!`);
+      toast(`Added ${newScenes.length} scenes with varied animations & transitions!`);
     } catch (err) {
       toast('Batch upload failed: ' + err.message, 5000);
     } finally {
       e.target.value = '';
     }
+  });
+
+  document.getElementById('btn_auto_variety_anims')?.addEventListener('click', () => {
+    if (!project?.scenes?.length) return;
+    let seed = 0;
+    project.scenes.forEach((sc) => {
+      seed = applyMixedAnimationsToScene(sc, seed);
+    });
+    saveProject();
+    renderSceneCards();
+    selectScene(selectedSceneIdx);
+    toast('Mixed Zoom In/Out, Pan, Tilt, Page Flip & Fade across all scenes & images!');
   });
 
   async function startFreshNewStory() {
@@ -2547,7 +3165,10 @@
     });
 
     prevUrl = null;
+    prevAnimSpeed = 1.0;
     lastSubImgUrl = '';
+    lastSubImgKey = '';
+    lastSubAnimSpeed = 1.0;
     fadeProgress = 1;
     sceneTime = 0;
     lastSceneIdxSeen = -1;
@@ -2567,20 +3188,350 @@
   document.getElementById('btn_reset_all')?.addEventListener('click', startFreshNewStory);
   document.getElementById('btn_reset_all_bottom')?.addEventListener('click', startFreshNewStory);
 
-  // Sidebar Tabs + ElevenLabs API Key Modal
+  // Sidebar Tabs + Narration Studio + ElevenLabs API Key Modal
   const tabVoicesBtn = document.getElementById('tab_voices');
+  const tabNarBtn = document.getElementById('tab_narration');
   const tabBgBtn = document.getElementById('tab_backgrounds');
   const panelVoices = document.getElementById('panel_voices');
+  const panelNar = document.getElementById('panel_narration');
   const panelBg = document.getElementById('panel_backgrounds');
   const switchSidebarTab = (tab) => {
     const isV = tab === 'voices';
+    const isN = tab === 'narration';
+    const isB = tab === 'backgrounds';
     tabVoicesBtn?.classList.toggle('active', isV);
-    tabBgBtn?.classList.toggle('active', !isV);
+    tabNarBtn?.classList.toggle('active', isN);
+    tabBgBtn?.classList.toggle('active', isB);
     panelVoices?.classList.toggle('active', isV);
-    panelBg?.classList.toggle('active', !isV);
+    panelNar?.classList.toggle('active', isN);
+    panelBg?.classList.toggle('active', isB);
   };
   tabVoicesBtn?.addEventListener('click', () => switchSidebarTab('voices'));
+  tabNarBtn?.addEventListener('click', () => switchSidebarTab('narration'));
   tabBgBtn?.addEventListener('click', () => switchSidebarTab('backgrounds'));
+
+  function ensureNarrationSlicesCount() {
+    if (!project) return [];
+    const n = project.scenes.length;
+    const total = Number(project.masterNarrationDur) || 0;
+    if (!Array.isArray(project.narrationSlices)) project.narrationSlices = [];
+    if (total <= 0) {
+      project.narrationSlices = project.scenes.map((_, i) => ({ startSec: 0, endSec: 0 }));
+      return project.narrationSlices;
+    }
+    if (project.narrationSlices.length !== n) {
+      const out = [];
+      for (let i = 0; i < n; i++) {
+        out.push({
+          startSec: Number(((total * i) / n).toFixed(2)),
+          endSec: Number(((total * (i + 1)) / n).toFixed(2))
+        });
+      }
+      project.narrationSlices = out;
+    }
+    return project.narrationSlices;
+  }
+
+  function renderNarrationPanel() {
+    if (!project) return;
+    const player = document.getElementById('master_narration_player');
+    const clearBtn = document.getElementById('btn_clear_master_narration');
+    const statsEl = document.getElementById('master_narration_stats');
+    const parChk = document.getElementById('parallel_narration_chk');
+    const listEl = document.getElementById('narration_slices_list');
+
+    if (parChk) parChk.checked = Boolean(project.parallelNarration);
+
+    const hasMaster = Boolean(project.masterNarrationUrl);
+    if (player) {
+      player.style.display = hasMaster ? 'block' : 'none';
+      if (hasMaster && player.src !== project.masterNarrationUrl) {
+        player.src = project.masterNarrationUrl;
+      } else if (!hasMaster) {
+        player.removeAttribute('src');
+      }
+    }
+    if (clearBtn) clearBtn.style.display = hasMaster ? 'inline-flex' : 'none';
+
+    const visualTotal = project.scenes.reduce((acc, s) => acc + computeSceneTimeline(s).totalSceneSec, 0);
+    const narDur = Number(project.masterNarrationDur) || 0;
+    if (statsEl) {
+      statsEl.style.display = (hasMaster || project.scenes.length) ? 'block' : 'none';
+      statsEl.textContent = hasMaster
+        ? `🎙️ Audio: ${narDur.toFixed(1)}s  |  🎬 Scenes Total: ${visualTotal.toFixed(1)}s (${project.scenes.length} scenes)`
+        : `Upload full narration MP3/WAV (${project.scenes.length} scenes, ${visualTotal.toFixed(1)}s total)`;
+    }
+
+    if (!listEl) return;
+    listEl.innerHTML = '';
+    if (!hasMaster) {
+      listEl.innerHTML = '<div class="el-lib-empty">Upload your full narration audio above to preview &amp; split scene-by-scene slices.</div>';
+      return;
+    }
+
+    const slices = ensureNarrationSlicesCount();
+    project.scenes.forEach((sc, idx) => {
+      const sl = slices[idx] || { startSec: 0, endSec: narDur };
+      const isClip = sc.mediaType === 'video' || isVideoUrl(sc.imageUrl);
+      const tl = computeSceneTimeline(sc);
+      const item = document.createElement('div');
+      item.className = 'el-lib-card';
+      item.innerHTML = `
+        <div class="el-lib-top">
+          <span class="el-lib-name">Scene ${idx + 1} · ${isClip ? '🎬 CLIP' : '🖼️ IMG'} (${tl.totalSceneSec.toFixed(1)}s)</span>
+          <button type="button" class="mini-btn js-nar-play" data-sidx="${idx}" style="background:#1e3a8a;color:#fff;">▶ Slice</button>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;align-items:center;">
+          <label style="font-size:10.5px;color:#94a3b8;display:flex;align-items:center;gap:4px;">Start
+            <input type="number" step="0.1" min="0" max="${narDur}" class="js-nar-start" data-sidx="${idx}" value="${Number(sl.startSec).toFixed(2)}" style="padding:3px 6px;font-size:11px;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:6px;" />
+          </label>
+          <label style="font-size:10.5px;color:#94a3b8;display:flex;align-items:center;gap:4px;">End
+            <input type="number" step="0.1" min="0" max="${narDur}" class="js-nar-end" data-sidx="${idx}" value="${Number(sl.endSec).toFixed(2)}" style="padding:3px 6px;font-size:11px;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:6px;" />
+          </label>
+        </div>
+      `;
+      listEl.appendChild(item);
+    });
+
+    listEl.querySelectorAll('.js-nar-start').forEach((inp) => {
+      inp.addEventListener('change', (e) => {
+        const i = Number(e.target.dataset.sidx);
+        const slicesArr = ensureNarrationSlicesCount();
+        slicesArr[i].startSec = Math.max(0, Math.min(narDur, Number(e.target.value) || 0));
+        if (slicesArr[i].endSec <= slicesArr[i].startSec) slicesArr[i].endSec = Math.min(narDur, Number((slicesArr[i].startSec + 0.3).toFixed(2)));
+        saveProject();
+        renderNarrationPanel();
+      });
+    });
+
+    listEl.querySelectorAll('.js-nar-end').forEach((inp) => {
+      inp.addEventListener('change', (e) => {
+        const i = Number(e.target.dataset.sidx);
+        const slicesArr = ensureNarrationSlicesCount();
+        slicesArr[i].endSec = Math.max(0.1, Math.min(narDur, Number(e.target.value) || narDur));
+        if (slicesArr[i].endSec <= slicesArr[i].startSec) slicesArr[i].startSec = Math.max(0, Number((slicesArr[i].endSec - 0.3).toFixed(2)));
+        saveProject();
+        renderNarrationPanel();
+      });
+    });
+
+    listEl.querySelectorAll('.js-nar-play').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const i = Number(btn.dataset.sidx);
+        const sl = project.narrationSlices?.[i];
+        if (!sl || !project.masterNarrationUrl) return;
+        selectScene(i);
+        await audio.playSlice(project.masterNarrationUrl, sl.startSec, sl.endSec);
+      });
+    });
+  }
+
+  async function autoDetectNarrationPauses() {
+    if (!project.masterNarrationUrl) { toast('Upload full narration audio first.'); return; }
+    toast('Detecting natural pauses for scenes...');
+    const count = Math.max(1, project.scenes.length);
+    try {
+      if (!serverlessMode && !String(project.masterNarrationUrl).startsWith('blob:')) {
+        const r = await fetch('/api/split-narration', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'detect', audioUrl: project.masterNarrationUrl, count })
+        });
+        const d = await r.json();
+        if (!d.success) throw new Error(d.message || 'Detection failed');
+        project.masterNarrationDur = d.totalDurationSec || project.masterNarrationDur;
+        project.narrationSlices = d.suggestedSegments || [];
+      } else {
+        const res = await audio.detectSilencesClient(project.masterNarrationUrl, count);
+        project.masterNarrationDur = res.totalDurationSec || project.masterNarrationDur;
+        project.narrationSlices = res.segments || [];
+      }
+      saveProject();
+      renderNarrationPanel();
+      toast(`Proposed ${project.narrationSlices.length} pause-aligned scene slices!`);
+    } catch (err) {
+      toast('Pause detect error: ' + err.message, 4500);
+    }
+  }
+
+  document.getElementById('upload_master_narration')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    toast('Uploading full narration...');
+    try {
+      if (serverlessMode) {
+        const bk = `nar_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        await idbPutBlob(bk, file);
+        const url = URL.createObjectURL(file);
+        project.masterNarrationUrl = url;
+        project.masterNarrationBlobKey = bk;
+        project.masterNarrationName = file.name;
+        project.masterNarrationDur = await probeAudioDurationClient(url);
+      } else {
+        const fd = new FormData();
+        fd.append('audio', file);
+        fd.append('kind', 'narration');
+        const r = await fetch('/api/upload-raw-audio', { method: 'POST', body: fd });
+        const d = await r.json();
+        if (!d.success || !d.files?.[0]) throw new Error(d.message || 'Upload failed');
+        const f = d.files[0];
+        project.masterNarrationUrl = f.url;
+        project.masterNarrationName = f.name || file.name;
+        project.masterNarrationDur = f.durationSec || await probeAudioDurationClient(f.url);
+      }
+      project.narrationSlices = [];
+      saveProject();
+      await autoDetectNarrationPauses();
+      switchSidebarTab('narration');
+    } catch (err) {
+      toast('Narration upload error: ' + err.message, 4500);
+    } finally {
+      e.target.value = '';
+    }
+  });
+
+  document.getElementById('btn_clear_master_narration')?.addEventListener('click', () => {
+    project.masterNarrationUrl = '';
+    project.masterNarrationBlobKey = '';
+    project.masterNarrationName = '';
+    project.masterNarrationDur = 0;
+    project.parallelNarration = false;
+    project.narrationSlices = [];
+    saveProject();
+    renderNarrationPanel();
+    renderSceneCards();
+  });
+
+  document.getElementById('parallel_narration_chk')?.addEventListener('change', (e) => {
+    project.parallelNarration = Boolean(e.target.checked);
+    saveProject();
+    renderSceneCards();
+    toast(project.parallelNarration
+      ? 'Parallel Continuous Narration ON: full voice runs continuously while images & clips animate smoothly!'
+      : 'Parallel Narration OFF: scenes play their individual voice/slices.');
+  });
+
+  document.getElementById('btn_split_pauses')?.addEventListener('click', autoDetectNarrationPauses);
+
+  document.getElementById('btn_split_even')?.addEventListener('click', () => {
+    const dur = Number(project.masterNarrationDur) || 0;
+    if (!dur) { toast('Upload narration audio first.'); return; }
+    const n = project.scenes.length;
+    project.narrationSlices = project.scenes.map((_, i) => ({
+      startSec: Number(((dur * i) / n).toFixed(2)),
+      endSec: Number(((dur * (i + 1)) / n).toFixed(2))
+    }));
+    saveProject();
+    renderNarrationPanel();
+    toast('Split narration evenly across all scenes!');
+  });
+
+  document.getElementById('btn_split_scene_durs')?.addEventListener('click', () => {
+    const dur = Number(project.masterNarrationDur) || 0;
+    if (!dur) { toast('Upload narration audio first.'); return; }
+    let cursor = 0;
+    const rawDurs = project.scenes.map((sc) => computeSceneTimeline(sc).totalSceneSec);
+    const sumDurs = rawDurs.reduce((a, b) => a + b, 0) || 1;
+    const scale = dur / sumDurs;
+    project.narrationSlices = project.scenes.map((_, i) => {
+      const startSec = Number(cursor.toFixed(2));
+      cursor = i === project.scenes.length - 1 ? dur : Math.min(dur, cursor + rawDurs[i] * scale);
+      return { startSec, endSec: Number(Math.max(startSec + 0.1, cursor).toFixed(2)) };
+    });
+    saveProject();
+    renderNarrationPanel();
+    toast('Matched narration slices to your scene durations!');
+  });
+
+  document.getElementById('btn_fit_scenes_to_narration')?.addEventListener('click', () => {
+    const narDur = Number(project.masterNarrationDur) || 0;
+    if (!narDur) { toast('Upload narration audio first.'); return; }
+    let fixedClipsDur = 0;
+    const imgIndices = [];
+    project.scenes.forEach((sc, i) => {
+      const isClip = sc.mediaType === 'video' || isVideoUrl(sc.imageUrl);
+      if (isClip) {
+        const spd = (!sc.clipSpeed || sc.clipSpeed === 'auto') ? 1.0 : Math.max(0.35, Math.min(2.0, Number(sc.clipSpeed) || 1.0));
+        fixedClipsDur += (Number(sc.clipDur) > 0 ? Number(sc.clipDur) / spd : 3.0);
+      } else {
+        imgIndices.push(i);
+      }
+    });
+    if (!imgIndices.length) {
+      toast('All scenes are video clips — adjust clip speed multipliers directly on each clip!');
+      return;
+    }
+    const remAudio = Math.max(imgIndices.length * 1.0, narDur - fixedClipsDur);
+    const perImg = Number((remAudio / imgIndices.length).toFixed(1));
+    imgIndices.forEach((idx) => {
+      project.scenes[idx].holdSec = Math.max(1.0, perImg);
+    });
+    saveProject();
+    renderSceneCards();
+    toast(`Set ${imgIndices.length} image scene(s) to ${perImg}s each to match narration (${narDur.toFixed(1)}s)!`);
+  });
+
+  document.getElementById('btn_apply_narration_splits')?.addEventListener('click', async () => {
+    if (!project.masterNarrationUrl) { toast('Upload full narration audio first.'); return; }
+    const slices = ensureNarrationSlicesCount();
+    toast('Cutting clean narration audio slices per scene...');
+    try {
+      let cutResults = [];
+      if (!serverlessMode && !String(project.masterNarrationUrl).startsWith('blob:')) {
+        const r = await fetch('/api/split-narration', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'split',
+            audioUrl: project.masterNarrationUrl,
+            count: project.scenes.length,
+            segments: slices
+          })
+        });
+        const d = await r.json();
+        if (!d.success || !Array.isArray(d.slices)) throw new Error(d.message || 'Split failed');
+        cutResults = d.slices;
+      } else {
+        for (let i = 0; i < slices.length; i++) {
+          const sl = slices[i];
+          const wavBlob = await audio.sliceBufferToWavBlob(project.masterNarrationUrl, sl.startSec, sl.endSec);
+          const bk = `narslice_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`;
+          await idbPutBlob(bk, wavBlob);
+          const url = URL.createObjectURL(wavBlob);
+          cutResults.push({
+            index: i,
+            startSec: sl.startSec,
+            endSec: sl.endSec,
+            durationSec: Number((sl.endSec - sl.startSec).toFixed(2)),
+            url,
+            blobKey: bk
+          });
+        }
+      }
+
+      cutResults.forEach((res, idx) => {
+        const sc = project.scenes[idx];
+        if (!sc) return;
+        const ln = sc.lines[0];
+        ln.isMic = false;
+        ln.isCustomVoice = true;
+        ln.playSampleDirectly = true;
+        ln.customVoiceId = `nar_slice_${idx + 1}`;
+        ln.customVoiceName = `Narration ${res.startSec}s–${res.endSec}s`;
+        ln.customVoiceBlobKey = res.blobKey || '';
+        ln.sampleAudioUrl = res.url;
+        ln.audioUrl = res.url;
+        ln.dur = res.durationSec || Number((res.endSec - res.startSec).toFixed(2));
+        if (!ln.speakerLabel) ln.speakerLabel = 'Narrator';
+      });
+      project.parallelNarration = false;
+      saveProject();
+      renderSceneCards();
+      toast(`Attached ${cutResults.length} exact narration slices to your scenes!`);
+    } catch (err) {
+      toast('Split error: ' + err.message, 4500);
+    }
+  });
 
   const settingsModal = document.getElementById('settings_modal');
   document.getElementById('btn_eleven_key_modal')?.addEventListener('click', () => {
@@ -2854,6 +3805,11 @@
           if (b) project.customMusicUrl = URL.createObjectURL(b);
           else project.customMusicUrl = null;
         }
+        if (project.masterNarrationBlobKey) {
+          const nb = await idbGetBlob(project.masterNarrationBlobKey);
+          if (nb) project.masterNarrationUrl = URL.createObjectURL(nb);
+          else project.masterNarrationUrl = '';
+        }
         for (const sc of project.scenes) {
           if (sc.blobKey) {
             const b = await idbGetBlob(sc.blobKey);
@@ -2869,6 +3825,20 @@
           } else if (sc.imageUrl && String(sc.imageUrl).startsWith('blob:')) {
             sc.imageUrl = '';
             sc.originalUrl = '';
+          }
+          if (Array.isArray(sc.slides)) {
+            for (const sl of sc.slides) {
+              if (sl.blobKey) {
+                const sb = await idbGetBlob(sl.blobKey);
+                if (sb) {
+                  const su = URL.createObjectURL(sb);
+                  sl.imageUrl = su;
+                  sl.originalUrl = su;
+                  renderer.registerMediaType(su, 'image');
+                }
+              }
+            }
+            syncScenePrimaryFromSlides(sc);
           }
           if (sc.bgAudioBlobKey) {
             const bgb = await idbGetBlob(sc.bgAudioBlobKey);
@@ -2907,7 +3877,7 @@
         }
       }
 
-      const bootUrls = [project.watermark.logoUrl, ...project.scenes.map((s) => s.imageUrl)];
+      const bootUrls = collectMediaUrlsFromScenes(project.scenes, project.watermark.logoUrl);
       await renderer.preloadUrls(bootUrls);
       if (project.customMusicUrl) audio.setCustomMusic(project.customMusicUrl).catch(() => {});
 
