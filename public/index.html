@@ -17,7 +17,7 @@
     </div>
 
     <div class="el-top-actions">
-      <button type="button" class="el-btn el-btn-ghost" id="btn_eleven_key_modal" title="Optional ElevenLabs API Key">🔑 ElevenLabs Key</button>
+      <button type="button" class="el-btn el-btn-ghost" id="btn_eleven_key_modal" title="Optional Google AI Studio (Gemini) &amp; ElevenLabs API Keys">🔑 AI Voice Keys</button>
       <button type="button" class="el-btn el-btn-danger" id="btn_reset_all">🗑 New Story (Remove Everything)</button>
     </div>
   </header>
@@ -37,7 +37,7 @@
         <div class="el-tab-panel active" id="panel_voices">
           <div class="el-panel-block">
             <div class="el-block-title">Upload or Record Voice Sample</div>
-            <p class="el-hint">Add an ElevenLabs voice sample or record your voice. Apply to any scene so each scene speaks its own dialogue in that character's voice.</p>
+            <p class="el-hint">Upload Google AI Studio / ElevenLabs clips or record your voice. Saved &amp; Google AI voices appear in every scene's dropdown.</p>
             <input type="text" id="char_lib_label" class="el-input" placeholder="Voice name (optional, e.g. Viraj, Wise King)" />
             <div class="el-row-2">
               <label class="el-btn el-btn-primary el-btn-full" style="cursor:pointer;">
@@ -184,9 +184,11 @@
             <option value="top-center">Top-Center</option>
             <option value="bottom-right">Bottom-Right</option>
             <option value="bottom-left">Bottom-Left</option>
+            <option value="custom">✋ Custom (Drag on Screen)</option>
           </select>
           <select id="wm_style" class="el-select" style="width:auto;">
             <option value="pill" selected>Dark Pill</option>
+            <option value="solid">Solid Cover (Hide AI Mark)</option>
             <option value="ribbon">Blue Ribbon</option>
             <option value="shadow">Clean Shadow</option>
           </select>
@@ -195,7 +197,9 @@
             <option value="md">Medium Logo</option>
             <option value="lg" selected>Large Logo</option>
             <option value="xl">Extra Large (XL)</option>
+            <option value="2xl">2XL Corner Cover</option>
           </select>
+          <button type="button" class="mini-btn" id="btn_wm_cover_br" style="background:#0f172a;border-color:#38bdf8;color:#7dd3fc;" title="Snap your logo &amp; solid cover onto Bottom-Right Gemini corner — then drag it anywhere on preview">📍 Cover Gemini Corner</button>
           <div class="el-slider-row" style="width:140px;">
             <span>Opacity</span>
             <input type="range" id="wm_opacity" min="15" max="100" value="85" />
@@ -288,15 +292,23 @@
     </section>
   </main>
 
-  <!-- Optional ElevenLabs API Key Modal -->
+  <!-- Optional Google AI Studio & ElevenLabs API Key Modal -->
   <div class="el-modal-backdrop" id="settings_modal" style="display:none;">
     <div class="el-modal">
       <div class="el-modal-head">
-        <strong>🔑 ElevenLabs API Key (Optional)</strong>
+        <strong>🔑 AI Voice API Keys (Optional)</strong>
         <button type="button" class="el-btn el-btn-ghost" id="btn_close_settings">✕</button>
       </div>
       <div class="el-modal-body">
-        <p class="el-hint">Uploaded samples use clean `v10_` acoustic voice matching for free. Want 100% original ElevenLabs Viraj / library voices? Paste your ElevenLabs API key and click <strong>Import My ElevenLabs Voices</strong>.</p>
+        <div class="el-section-label">Google AI Studio / Gemini TTS Key (Optional)</div>
+        <p class="el-hint">Google AI Studio presets (Charon, Orus, Fenrir, Aoede, Kore, Suhail) work out of the box. Paste your free Gemini API key for native Gemini 2.5 TTS voices.</p>
+        <input type="password" id="gemini_api_key" class="el-input" placeholder="AIza..." />
+        <button type="button" class="el-btn el-btn-amber el-btn-full" id="btn_save_gemini_key">✓ Save Google AI Key</button>
+
+        <hr style="border-color:rgba(148,163,184,0.18);width:100%;margin:4px 0;" />
+
+        <div class="el-section-label">ElevenLabs API Key (Optional)</div>
+        <p class="el-hint">Want 100% original ElevenLabs Viraj / library voices? Paste your ElevenLabs API key and click <strong>Import My ElevenLabs Voices</strong>.</p>
         <input type="password" id="elevenlabs_api_key" class="el-input" placeholder="sk_..." />
         <button type="button" class="el-btn el-btn-primary el-btn-full" id="btn_import_elevenlabs">⬇ Import My ElevenLabs Voices</button>
       </div>
@@ -306,7 +318,7 @@
   <div class="toast" id="toast_box"></div>
 
   <script src="/js/audioPlayer.js?v=9"></script>
-  <script src="/js/previewCanvas.js?v=12"></script>
-  <script src="/js/app.js?v=26"></script>
+  <script src="/js/previewCanvas.js?v=13"></script>
+  <script src="/js/app.js?v=27"></script>
 </body>
 </html>

@@ -6,6 +6,8 @@ class StoryPreviewRenderer {
     this.height = 720;
     this.imageCache = new Map();
     this.mediaTypes = new Map();
+    this.lastWmRect = null;
+    this.wmHighlight = false;
   }
 
   setRatio(ratio) {
@@ -325,7 +327,10 @@ class StoryPreviewRenderer {
     const text = (wm?.text || '').trim();
     const logoImg = wm?.logoUrl ? this.getImage(wm.logoUrl) : null;
     const hasLogo = Boolean(logoImg && logoImg.complete && logoImg.naturalWidth);
-    if (!text && !hasLogo) return;
+    if (!text && !hasLogo) {
+      this.lastWmRect = null;
+      return;
+    }
 
     const ctx = this.ctx;
     const W = this.width;
@@ -333,12 +338,12 @@ class StoryPreviewRenderer {
     const sH = H / 720;
     const pad = 16 * sH;
     const opacity = Math.max(0.15, Math.min(1, Number(wm?.opacity ?? 0.85)));
-    const logoBaseMap = { sm: 44, md: 64, lg: 92, xl: 126 };
-    const fontBaseMap = { sm: 14, md: 18, lg: 23, xl: 28 };
+    const logoBaseMap = { sm: 44, md: 64, lg: 92, xl: 126, '2xl': 168 };
+    const fontBaseMap = { sm: 14, md: 18, lg: 23, xl: 28, '2xl': 34 };
     const szKey = wm?.size || 'lg';
     const fontPx = Math.round((fontBaseMap[szKey] || 23) * sH);
     const logoH = hasLogo ? (logoBaseMap[szKey] || 92) * sH : 0;
-    const logoW = hasLogo ? Math.min(logoH * 2.4, logoH * (logoImg.naturalWidth / Math.max(1, logoImg.naturalHeight))) : 0;
+    const logoW = hasLogo ? Math.min(logoH * 2.6, logoH * (logoImg.naturalWidth / Math.max(1, logoImg.naturalHeight))) : 0;
 
     ctx.save();
     ctx.font = `bold ${fontPx}px "Segoe UI", sans-serif`;
@@ -352,9 +357,24 @@ class StoryPreviewRenderer {
     else if (wm?.position === 'top-center') { bx = (W - boxW) / 2; by = pad; }
     else if (wm?.position === 'bottom-left') { bx = pad; by = H - boxH - pad; }
     else if (wm?.position === 'bottom-right') { bx = W - boxW - pad; by = H - boxH - pad; }
+    else if (wm?.position === 'custom') {
+      const cx = Number.isFinite(Number(wm?.x)) ? Number(wm.x) * W : (W - boxW / 2 - pad);
+      const cy = Number.isFinite(Number(wm?.y)) ? Number(wm.y) * H : (H - boxH / 2 - pad);
+      bx = Math.max(0, Math.min(W - boxW, cx - boxW / 2));
+      by = Math.max(0, Math.min(H - boxH, cy - boxH / 2));
+    }
 
-    ctx.globalAlpha = opacity;
-    if (wm?.style === 'pill') {
+    this.lastWmRect = { x: bx, y: by, w: boxW, h: boxH, canvasW: W, canvasH: H };
+
+    ctx.globalAlpha = wm?.style === 'solid' ? Math.max(0.95, opacity) : opacity;
+    if (wm?.style === 'solid') {
+      ctx.fillStyle = '#090f1d';
+      this.roundRect(ctx, bx, by, boxW, boxH, 10 * sH);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+      ctx.lineWidth = 1.4 * sH;
+      ctx.stroke();
+    } else if (wm?.style === 'pill') {
       ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
       this.roundRect(ctx, bx, by, boxW, boxH, boxH / 2);
       ctx.fill();
@@ -367,6 +387,7 @@ class StoryPreviewRenderer {
       ctx.fill();
     }
 
+    ctx.globalAlpha = opacity;
     let curX = bx + 11 * sH;
     if (hasLogo) {
       const ly = by + (boxH - logoH) / 2;
@@ -383,6 +404,16 @@ class StoryPreviewRenderer {
       }
       ctx.fillStyle = '#ffffff';
       ctx.fillText(text, curX, by + boxH / 2);
+    }
+
+    if (this.wmHighlight) {
+      ctx.globalAlpha = 0.95;
+      ctx.setLineDash([7 * sH, 5 * sH]);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.2 * sH;
+      this.roundRect(ctx, bx - 4 * sH, by - 4 * sH, boxW + 8 * sH, boxH + 8 * sH, 10 * sH);
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
     ctx.restore();
   }

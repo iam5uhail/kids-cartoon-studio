@@ -204,7 +204,10 @@
       const p = ln.customVoice?.voiceProfile;
       return `clone:${ln.customVoiceId || ''}:${p?.baseVoice || ''}:${p?.pitchRatio || ''}:${ln.customVoice?.elevenLabsVoiceId || ''}:${project?.elevenLabsKey ? 'el' : 'fb'}`;
     }
-    return `preset:${ln.presetId || ''}`;
+    const gFlag = (ln.presetId === 'm-suhail' || String(ln.presetId || '').startsWith('g-'))
+      ? (project?.geminiKey ? ':gm' : ':fb2')
+      : '';
+    return `preset:${ln.presetId || ''}${gFlag}`;
   }
 
   function isValidVoiceAudio(ln) {
@@ -229,7 +232,8 @@
         text: ln.text.trim(),
         presetId: ln.presetId,
         customVoice: ln.isCustomVoice && !ln.playSampleDirectly ? (ln.customVoice || null) : null,
-        elevenLabsKey: project?.elevenLabsKey || ''
+        elevenLabsKey: project?.elevenLabsKey || '',
+        geminiKey: project?.geminiKey || ''
       })
     });
     const d = await resp.json();
@@ -774,7 +778,7 @@
   }
 
   function renderVoiceOptionsHtml(selectedId, customVoiceId = '') {
-    const groups = ['Female', 'Male', 'Child'];
+    const groups = ['Male', 'Google AI', 'Female', 'Child'];
     const parts = [];
     const charLib = voiceLibrary?.character || [];
     if (charLib.length) {
@@ -782,7 +786,7 @@
         charLib
           .map((c) => {
             const val = `charlib:${c.id}`;
-            return `<option value="${esc(val)}" ${customVoiceId === c.id ? 'selected' : ''}>🎭 Stored (Unchanged): ${esc(c.name)}</option>`;
+            return `<option value="${esc(val)}" ${customVoiceId === c.id ? 'selected' : ''}>✨ Saved / Google AI: ${esc(c.name)}</option>`;
           })
           .join('')
       );
@@ -1114,10 +1118,13 @@
       showSubtitles: true,
       showSubtitlesOnClips: false,
       elevenLabsKey: '',
+      geminiKey: '',
       watermark: {
         text: '',
         logoUrl: '',
         position: 'top-right',
+        x: 0.91,
+        y: 0.90,
         style: 'pill',
         size: 'lg',
         opacity: 0.85
@@ -1154,6 +1161,8 @@
     if (clipSubEl) clipSubEl.checked = Boolean(project.showSubtitlesOnClips);
     const elKeyInp = document.getElementById('elevenlabs_api_key');
     if (elKeyInp) elKeyInp.value = project.elevenLabsKey || '';
+    const gmKeyInp = document.getElementById('gemini_api_key');
+    if (gmKeyInp) gmKeyInp.value = project.geminiKey || '';
 
     const wm = project.watermark || {};
     document.getElementById('wm_text').value = wm.text || '';
@@ -2530,6 +2539,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           elevenLabsKey: project?.elevenLabsKey || '',
+          geminiKey: project?.geminiKey || '',
           items: slice.map((ln) => ({
             text: ln.text.trim(),
             presetId: ln.presetId,
@@ -2717,6 +2727,7 @@
   async function exportBrowserVideo({ startIdx, endIdx, label, exportBtns }) {
     try {
       stopPlayback();
+      renderer.wmHighlight = false;
       await audio.ensureContext();
       const subset = project.scenes.slice(startIdx, endIdx + 1);
       setProgress(true, `Preparing voices & media for ${label}...`, 8);
@@ -2987,7 +2998,7 @@
     }
   });
 
-  // Watermark bindings
+  // Watermark bindings + Interactive Drag-and-Drop on Preview Canvas
   document.getElementById('wm_text').addEventListener('input', (e) => { project.watermark.text = e.target.value; saveProject(); });
   document.getElementById('wm_position').addEventListener('change', (e) => { project.watermark.position = e.target.value; saveProject(); });
   document.getElementById('wm_style').addEventListener('change', (e) => { project.watermark.style = e.target.value; saveProject(); });
@@ -2997,6 +3008,105 @@
     document.getElementById('wm_opacity_lbl').textContent = e.target.value + '%';
     saveProject();
   });
+  document.getElementById('btn_wm_cover_br')?.addEventListener('click', () => {
+    if (!project.watermark) project.watermark = emptyProject().watermark;
+    if (!project.watermark.logoUrl && !String(project.watermark.text || '').trim()) {
+      project.watermark.text = String(project.title || 'My Studio').slice(0, 22);
+    }
+    project.watermark.position = 'custom';
+    project.watermark.x = 0.915;
+    project.watermark.y = 0.905;
+    project.watermark.style = 'solid';
+    project.watermark.opacity = 1.0;
+    if (!project.watermark.size || project.watermark.size === 'sm') project.watermark.size = 'lg';
+    syncTopInputsFromProject();
+    saveProject();
+    toast('Placed Solid Cover over Bottom-Right Gemini corner! Drag directly on preview video to fine-tune.');
+  });
+
+  (function setupWatermarkCanvasDrag() {
+    let dragging = false;
+    let grabOffsetX = 0;
+    let grabOffsetY = 0;
+
+    function toCanvasCoords(ev) {
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      const clientX = ev.touches ? ev.touches[0]?.clientX : ev.clientX;
+      const clientY = ev.touches ? ev.touches[0]?.clientY : ev.clientY;
+      if (clientX == null || clientY == null) return null;
+      return {
+        x: ((clientX - rect.left) / rect.width) * canvas.width,
+        y: ((clientY - rect.top) / rect.height) * canvas.height
+      };
+    }
+
+    function hitWatermark(pt) {
+      const r = renderer.lastWmRect;
+      if (!pt || !r) return false;
+      const pad = 12;
+      return pt.x >= r.x - pad && pt.x <= r.x + r.w + pad && pt.y >= r.y - pad && pt.y <= r.y + r.h + pad;
+    }
+
+    canvas.addEventListener('pointerdown', (ev) => {
+      const pt = toCanvasCoords(ev);
+      if (!hitWatermark(pt)) return;
+      ev.preventDefault();
+      dragging = true;
+      const r = renderer.lastWmRect;
+      const cx = r.x + r.w / 2;
+      const cy = r.y + r.h / 2;
+      grabOffsetX = pt.x - cx;
+      grabOffsetY = pt.y - cy;
+      renderer.wmHighlight = true;
+      canvas.style.cursor = 'grabbing';
+      try { canvas.setPointerCapture(ev.pointerId); } catch (_) {}
+      if (!project.watermark) project.watermark = emptyProject().watermark;
+      project.watermark.position = 'custom';
+      const posSel = document.getElementById('wm_position');
+      if (posSel) posSel.value = 'custom';
+    });
+
+    canvas.addEventListener('pointermove', (ev) => {
+      const pt = toCanvasCoords(ev);
+      if (!pt) return;
+      if (!dragging) {
+        const hit = hitWatermark(pt);
+        canvas.style.cursor = hit ? 'grab' : 'default';
+        renderer.wmHighlight = hit;
+        return;
+      }
+      ev.preventDefault();
+      const r = renderer.lastWmRect;
+      const W = canvas.width || 1280;
+      const H = canvas.height || 720;
+      const halfW = (r?.w || 120) / 2;
+      const halfH = (r?.h || 60) / 2;
+      const nx = Math.max(halfW, Math.min(W - halfW, pt.x - grabOffsetX)) / W;
+      const ny = Math.max(halfH, Math.min(H - halfH, pt.y - grabOffsetY)) / H;
+      project.watermark.position = 'custom';
+      project.watermark.x = Number(nx.toFixed(4));
+      project.watermark.y = Number(ny.toFixed(4));
+    });
+
+    const endDrag = (ev) => {
+      if (!dragging) return;
+      dragging = false;
+      renderer.wmHighlight = false;
+      canvas.style.cursor = 'grab';
+      try { canvas.releasePointerCapture(ev.pointerId); } catch (_) {}
+      saveProject();
+      toast('Saved custom logo position on screen!');
+    };
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
+    canvas.addEventListener('pointerleave', () => {
+      if (!dragging) {
+        canvas.style.cursor = 'default';
+        renderer.wmHighlight = false;
+      }
+    });
+  })();
   document.getElementById('wm_logo_file').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -3542,6 +3652,21 @@
   });
   settingsModal?.addEventListener('click', (e) => {
     if (e.target === settingsModal) settingsModal.style.display = 'none';
+  });
+
+  document.getElementById('btn_save_gemini_key')?.addEventListener('click', () => {
+    const key = String(document.getElementById('gemini_api_key')?.value || '').trim();
+    project.geminiKey = key;
+    (project.scenes || []).forEach((sc) => {
+      const ln = sc.lines?.[0];
+      if (ln && !ln.isMic && !ln.isCustomVoice && (ln.presetId === 'm-suhail' || String(ln.presetId || '').startsWith('g-'))) {
+        ln.audioUrl = null;
+        ln.dur = null;
+      }
+    });
+    saveProject();
+    if (settingsModal) settingsModal.style.display = 'none';
+    toast(key ? 'Google AI Studio key saved! Google AI & Suhail voices ready.' : 'Cleared Google AI Studio key (using built-in neural fallback).');
   });
 
   document.getElementById('btn_import_elevenlabs')?.addEventListener('click', async () => {

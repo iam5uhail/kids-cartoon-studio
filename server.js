@@ -50,8 +50,8 @@ function cleanAiCornerDelogo(srcPath, outPath, cb) {
     if (m) {
       const W = Number(m[1]);
       const H = Number(m[2]);
-      const x = Math.round(W * 0.916);
-      const y = Math.round(H * 0.872);
+      const x = Math.round(W * 0.902);
+      const y = Math.round(H * 0.865);
       const w = Math.max(12, W - x - 4);
       const h = Math.max(12, H - y - 4);
       vf = `delogo=x=${x}:y=${y}:w=${w}:h=${h}:show=0`;
@@ -240,7 +240,12 @@ app.post('/api/upload-music', upload.single('music'), (req, res) => {
 app.post('/api/tts', async (req, res) => {
   try {
     const headerKey = String(req.headers['x-elevenlabs-key'] || '').trim();
-    const result = await synthesizeLine({ ...(req.body || {}), elevenLabsKey: req.body?.elevenLabsKey || headerKey });
+    const gemHeaderKey = String(req.headers['x-gemini-key'] || '').trim();
+    const result = await synthesizeLine({
+      ...(req.body || {}),
+      elevenLabsKey: req.body?.elevenLabsKey || headerKey,
+      geminiKey: req.body?.geminiKey || gemHeaderKey
+    });
     res.json({ success: true, audioUrl: result.audioUrl, cached: result.cached, provider: result.provider });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -252,12 +257,17 @@ app.post('/api/tts-batch', async (req, res) => {
     const items = Array.isArray(req.body?.items) ? req.body.items : [];
     if (!items.length) return res.status(400).json({ success: false, message: 'No dialogue items.' });
     const batchKey = String(req.body?.elevenLabsKey || req.headers['x-elevenlabs-key'] || '').trim();
+    const batchGemKey = String(req.body?.geminiKey || req.headers['x-gemini-key'] || '').trim();
     const results = new Array(items.length);
     let cursor = 0;
     async function worker() {
       while (cursor < items.length) {
         const i = cursor++;
-        const r = await synthesizeLine({ ...(items[i] || {}), elevenLabsKey: items[i]?.elevenLabsKey || batchKey });
+        const r = await synthesizeLine({
+          ...(items[i] || {}),
+          elevenLabsKey: items[i]?.elevenLabsKey || batchKey,
+          geminiKey: items[i]?.geminiKey || batchGemKey
+        });
         results[i] = { audioUrl: r.audioUrl, cached: r.cached, provider: r.provider };
       }
     }
