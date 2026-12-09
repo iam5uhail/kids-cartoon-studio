@@ -323,6 +323,57 @@ class StoryPreviewRenderer {
     ctx.restore();
   }
 
+  getLogoTrimBounds(img) {
+    if (!img || !img.naturalWidth || !img.naturalHeight) return null;
+    if (img._circleCrop) return img._circleCrop;
+    const natW = img.naturalWidth;
+    const natH = img.naturalHeight;
+    const minSide = Math.min(natW, natH);
+    const fallback = {
+      sx: (natW - minSide) / 2,
+      sy: (natH - minSide) / 2,
+      sw: minSide,
+      sh: minSide
+    };
+    try {
+      const sz = 96;
+      const c = document.createElement('canvas');
+      c.width = sz;
+      c.height = sz;
+      const cctx = c.getContext('2d', { willReadFrequently: true });
+      cctx.drawImage(img, 0, 0, sz, sz);
+      const data = cctx.getImageData(0, 0, sz, sz).data;
+      let minX = sz, minY = sz, maxX = -1, maxY = -1, hitCount = 0;
+      for (let y = 0; y < sz; y++) {
+        for (let x = 0; x < sz; x++) {
+          const i = (y * sz + x) * 4;
+          const a = data[i + 3];
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+          if (a > 28 && Math.min(r, g, b) < 234) {
+            hitCount++;
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      const bw = maxX - minX + 1;
+      const bh = maxY - minY + 1;
+      if (hitCount > sz * sz * 0.04 && bw >= sz * 0.25 && bh >= sz * 0.25 && (bw < sz * 0.96 || bh < sz * 0.96)) {
+        const cx = ((minX + maxX + 1) / 2 / sz) * natW;
+        const cy = ((minY + maxY + 1) / 2 / sz) * natH;
+        const side = Math.min(minSide, Math.max((bw / sz) * natW, (bh / sz) * natH) * 1.02);
+        const sx = Math.max(0, Math.min(natW - side, cx - side / 2));
+        const sy = Math.max(0, Math.min(natH - side, cy - side / 2));
+        img._circleCrop = { sx, sy, sw: side, sh: side };
+        return img._circleCrop;
+      }
+    } catch (_) {}
+    img._circleCrop = fallback;
+    return fallback;
+  }
+
   drawWatermark(wm) {
     const text = (wm?.text || '').trim();
     const logoImg = wm?.logoUrl ? this.getImage(wm.logoUrl) : null;
@@ -338,18 +389,23 @@ class StoryPreviewRenderer {
     const sH = H / 720;
     const pad = 16 * sH;
     const opacity = Math.max(0.15, Math.min(1, Number(wm?.opacity ?? 0.85)));
+    const isCircle = wm?.style === 'circle';
     const logoBaseMap = { sm: 44, md: 64, lg: 92, xl: 126, '2xl': 168 };
     const fontBaseMap = { sm: 14, md: 18, lg: 23, xl: 28, '2xl': 34 };
     const szKey = wm?.size || 'lg';
     const fontPx = Math.round((fontBaseMap[szKey] || 23) * sH);
     const logoH = hasLogo ? (logoBaseMap[szKey] || 92) * sH : 0;
-    const logoW = hasLogo ? Math.min(logoH * 2.6, logoH * (logoImg.naturalWidth / Math.max(1, logoImg.naturalHeight))) : 0;
+    const logoW = hasLogo
+      ? (isCircle ? logoH : Math.min(logoH * 2.6, logoH * (logoImg.naturalWidth / Math.max(1, logoImg.naturalHeight))))
+      : 0;
 
     ctx.save();
     ctx.font = `bold ${fontPx}px "Segoe UI", sans-serif`;
     const textW = text ? ctx.measureText(text).width : 0;
-    const boxW = (hasLogo ? logoW + (text ? 8 * sH : 0) : 0) + textW + 22 * sH;
-    const boxH = Math.max(logoH, fontPx * 1.45) + 12 * sH;
+    const padX = isCircle ? 0 : 22 * sH;
+    const padY = isCircle ? 0 : 12 * sH;
+    const boxW = (hasLogo ? logoW + (text ? 8 * sH : 0) : 0) + textW + padX;
+    const boxH = Math.max(logoH, fontPx * 1.45) + padY;
 
     let bx = W - boxW - pad;
     let by = pad;
@@ -388,17 +444,32 @@ class StoryPreviewRenderer {
     }
 
     ctx.globalAlpha = opacity;
-    let curX = bx + 11 * sH;
+    let curX = bx + (isCircle ? 0 : 11 * sH);
     if (hasLogo) {
       const ly = by + (boxH - logoH) / 2;
-      ctx.drawImage(logoImg, curX, ly, logoW, logoH);
+      if (isCircle) {
+        const crop = this.getLogoTrimBounds(logoImg);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(curX + logoW / 2, ly + logoH / 2, logoH / 2, 0, Math.PI * 2);
+        ctx.closePath();
+        ctx.clip();
+        if (crop) {
+          ctx.drawImage(logoImg, crop.sx, crop.sy, crop.sw, crop.sh, curX, ly, logoW, logoH);
+        } else {
+          ctx.drawImage(logoImg, curX, ly, logoW, logoH);
+        }
+        ctx.restore();
+      } else {
+        ctx.drawImage(logoImg, curX, ly, logoW, logoH);
+      }
       curX += logoW + 8 * sH;
     }
 
     if (text) {
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      if (wm?.style === 'shadow') {
+      if (wm?.style === 'shadow' || isCircle) {
         ctx.fillStyle = 'rgba(0,0,0,0.85)';
         ctx.fillText(text, curX + 2 * sH, by + boxH / 2 + 2 * sH);
       }
@@ -411,8 +482,14 @@ class StoryPreviewRenderer {
       ctx.setLineDash([7 * sH, 5 * sH]);
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 2.2 * sH;
-      this.roundRect(ctx, bx - 4 * sH, by - 4 * sH, boxW + 8 * sH, boxH + 8 * sH, 10 * sH);
-      ctx.stroke();
+      if (isCircle && hasLogo && !text) {
+        ctx.beginPath();
+        ctx.arc(bx + boxW / 2, by + boxH / 2, boxH / 2 + 4 * sH, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        this.roundRect(ctx, bx - 4 * sH, by - 4 * sH, boxW + 8 * sH, boxH + 8 * sH, 10 * sH);
+        ctx.stroke();
+      }
       ctx.setLineDash([]);
     }
     ctx.restore();

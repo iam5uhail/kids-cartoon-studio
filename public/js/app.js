@@ -3010,18 +3010,21 @@
   });
   document.getElementById('btn_wm_cover_br')?.addEventListener('click', () => {
     if (!project.watermark) project.watermark = emptyProject().watermark;
-    if (!project.watermark.logoUrl && !String(project.watermark.text || '').trim()) {
+    const hasLogo = Boolean(project.watermark.logoUrl);
+    if (!hasLogo && !String(project.watermark.text || '').trim()) {
       project.watermark.text = String(project.title || 'My Studio').slice(0, 22);
     }
     project.watermark.position = 'custom';
-    project.watermark.x = 0.915;
-    project.watermark.y = 0.905;
-    project.watermark.style = 'solid';
+    project.watermark.x = 0.92;
+    project.watermark.y = 0.895;
+    project.watermark.style = hasLogo ? 'circle' : 'solid';
     project.watermark.opacity = 1.0;
     if (!project.watermark.size || project.watermark.size === 'sm') project.watermark.size = 'lg';
     syncTopInputsFromProject();
     saveProject();
-    toast('Placed Solid Cover over Bottom-Right Gemini corner! Drag directly on preview video to fine-tune.');
+    toast(hasLogo
+      ? 'Placed clean Circular Logo over Bottom-Right Gemini corner! Drag directly on preview video to fine-tune.'
+      : 'Placed Solid Cover over Bottom-Right corner! Drag directly on preview video to fine-tune.');
   });
 
   (function setupWatermarkCanvasDrag() {
@@ -3107,6 +3110,19 @@
       }
     });
   })();
+  async function applyUploadedLogoUrl(url, blobKey = '') {
+    if (!project.watermark) project.watermark = emptyProject().watermark;
+    project.watermark.logoUrl = url;
+    project.watermark.logoBlobKey = blobKey;
+    if (!String(project.watermark.text || '').trim()) {
+      project.watermark.style = 'circle';
+    }
+    await renderer.preloadUrls([url]);
+    syncTopInputsFromProject();
+    saveProject();
+    toast('Circular watermark logo ready! Drag it anywhere on the preview video.');
+  }
+
   document.getElementById('wm_logo_file').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -3115,12 +3131,7 @@
         const bk = `logo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         await idbPutBlob(bk, file);
         const url = URL.createObjectURL(file);
-        project.watermark.logoUrl = url;
-        project.watermark.logoBlobKey = bk;
-        await renderer.preloadUrls([url]);
-        syncTopInputsFromProject();
-        saveProject();
-        toast('Watermark logo loaded!');
+        await applyUploadedLogoUrl(url, bk);
         return;
       }
       const fd = new FormData();
@@ -3128,11 +3139,7 @@
       const r = await fetch('/api/upload-media', { method: 'POST', body: fd });
       const d = await r.json();
       if (d.success) {
-        project.watermark.logoUrl = d.url;
-        await renderer.preloadUrls([d.url]);
-        syncTopInputsFromProject();
-        saveProject();
-        toast('Watermark logo uploaded!');
+        await applyUploadedLogoUrl(d.url, '');
       }
     } finally {
       e.target.value = '';
