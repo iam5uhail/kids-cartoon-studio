@@ -7,6 +7,7 @@ const multer = require('multer');
 const ffmpegPath = require('ffmpeg-static');
 const { VOICE_PRESETS, analyzeVoiceSample, synthesizeLine } = require('./lib/ttsService');
 const { renderProjectToMp4 } = require('./lib/videoExporter');
+const { stampReadyVideo } = require('./lib/readyVideoProcessor');
 
 const app = express();
 const PORT = process.env.PORT || 3400;
@@ -37,7 +38,7 @@ app.get('/', (_req, res) => {
 
 const upload = multer({
   dest: UPLOADS_DIR,
-  limits: { fileSize: 300 * 1024 * 1024 }
+  limits: { fileSize: 2000 * 1024 * 1024 }
 });
 
 const renderJobs = new Map();
@@ -641,6 +642,83 @@ app.post('/api/render-mp4', (req, res) => {
 
   res.json({ success: true, jobId });
 });
+
+app.post(
+  '/api/stamp-ready-video',
+  upload.fields([{ name: 'video', maxCount: 1 }, { name: 'bgAudio', maxCount: 1 }, { name: 'logo', maxCount: 1 }]),
+  (req, res) => {
+    const vidFile = req.files?.video?.[0];
+    if (!vidFile) {
+      return res.status(400).json({ success: false, message: 'Please upload your ready video MP4/MOV file.' });
+    }
+    if (IS_VERCEL) {
+      try { fs.unlinkSync(vidFile.path); } catch (_) {}
+      return res.status(400).json({ success: false, message: 'Large ready-video processing requires running locally on http://localhost:3400.' });
+    }
+
+    const bgFile = req.files?.bgAudio?.[0] || null;
+    const logoFile = req.files?.logo?.[0] || null;
+    let wm = {};
+    try { wm = JSON.parse(req.body?.watermark || '{}'); } catch (_) { wm = {}; }
+    if (logoFile) wm.logoUrl = logoFile.path;
+
+    const bgAudioUrlOrPath = bgFile ? bgFile.path : String(req.body?.bgAudioUrl || '').trim();
+    const bgVolume = Math.max(0, Math.min(2.5, Number(req.body?.bgVolume ?? 0.4)));
+
+    const jobId = `ready_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const jobDir = path.join(JOBS_DIR, jobId);
+    fs.mkdirSync(jobDir, { recursive: true });
+
+    const localVidPath = path.join(jobDir, `in_vid${path.extname(vidFile.originalname || '.mp4') || '.mp4'}`);
+    fs.renameSync(vidFile.path, localVidPath);
+
+    let localBgPath = '';
+    if (bgFile) {
+      localBgPath = path.join(jobDir, `in_bg${path.extname(bgFile.originalname || '.mp3') || '.mp3'}`);
+      fs.renameSync(bgFile.path, localBgPath);
+    }
+    if (logoFile) {
+      const localLogoPath = path.join(jobDir, `in_logo${path.extname(logoFile.originalname || '.png') || '.png'}`);
+      fs.renameSync(logoFile.path, localLogoPath);
+      wm.logoUrl = localLogoPath;
+    }
+
+    const jobState = { id: jobId, status: 'running', pct: 3, message: 'Queued ready video overlay...', filename: '', downloadUrl: '', error: '' };
+    renderJobs.set(jobId, jobState);
+
+    stampReadyVideo({
+      videoPath: localVidPath,
+      origVideoName: vidFile.originalname || 'ready_video.mp4',
+      bgAudioUrlOrPath: localBgPath || bgAudioUrlOrPath,
+      bgVolume,
+      watermark: wm,
+      jobDir,
+      exportsDir: EXPORTS_DIR,
+      publicDir: PUBLIC_DIR,
+      uploadsDir: UPLOADS_DIR,
+      cacheDir: CACHE_DIR,
+      onProgress: (pct, message) => {
+        jobState.pct = pct;
+        jobState.message = message;
+      }
+    })
+      .then((result) => {
+        jobState.status = 'done';
+        jobState.pct = 100;
+        jobState.message = 'Ready video MP4 complete!';
+        jobState.filename = result.filename;
+        jobState.downloadUrl = result.downloadUrl;
+      })
+      .catch((err) => {
+        try { fs.rmSync(jobDir, { recursive: true, force: true }); } catch (_) {}
+        jobState.status = 'error';
+        jobState.error = err.message;
+        jobState.message = 'Error: ' + err.message;
+      });
+
+    res.json({ success: true, jobId });
+  }
+);
 
 app.get('/api/render-status/:jobId', (req, res) => {
   const job = renderJobs.get(req.params.jobId);

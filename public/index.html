@@ -31,6 +31,7 @@
           <button type="button" class="el-tab active" id="tab_voices">🎭 Voices</button>
           <button type="button" class="el-tab" id="tab_narration">🎧 Narration</button>
           <button type="button" class="el-tab" id="tab_backgrounds">🌄 Backgrounds</button>
+          <button type="button" class="el-tab" id="tab_ready_video" title="Add only Logo &amp; optional Bg Audio to any ready 11-min MP4 video">🎞 Ready Video</button>
         </div>
 
         <!-- Character Voices Tab -->
@@ -144,6 +145,50 @@
           <div class="el-scroll-section">
             <div class="el-section-label">Your Background Sound Collection</div>
             <div class="el-lib-list" id="bg_lib_list"></div>
+          </div>
+        </div>
+
+        <!-- Ready Video Logo & Bg Stamp Tab -->
+        <div class="el-tab-panel" id="panel_ready_video">
+          <div class="el-panel-block">
+            <div class="el-block-title">Add Logo / Bg Audio to Ready Video</div>
+            <p class="el-hint">Keeps your 11-min video's <strong>original voices, speed, animations &amp; scenes 100% unchanged</strong> — only adds your Logo (above) and optional Background Audio.</p>
+            <label class="el-btn el-btn-primary el-btn-full" style="cursor:pointer;">
+              📹 Select Ready Video from PC (MP4 / MOV)
+              <input type="file" id="ready_video_file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v" style="display:none;" />
+            </label>
+            <div id="ready_video_info" style="display:none;font-size:11px;color:#7dd3fc;font-weight:600;background:#111827;padding:7px 9px;border-radius:7px;border:1px solid rgba(56,189,248,0.22);"></div>
+            <div id="ready_seek_wrap" style="display:none;flex-direction:column;gap:6px;background:#111827;padding:7px 9px;border-radius:7px;border:1px solid rgba(148,163,184,0.16);">
+              <div style="display:flex;justify-content:space-between;font-size:11px;color:#cbd5e1;">
+                <span>Preview (drag logo on video)</span>
+                <strong id="ready_seek_lbl">0:00</strong>
+              </div>
+              <input type="range" id="ready_preview_seek" min="0" max="1000" value="50" style="width:100%;accent-color:#38bdf8;" />
+              <button type="button" class="el-btn el-btn-primary el-btn-full" id="btn_ready_preview_play" style="padding:6px 10px;font-size:11.5px;">▶ Play Preview (Original Voice + Looped Bg)</button>
+            </div>
+          </div>
+
+          <div class="el-panel-block">
+            <div class="el-block-title">Optional Background Audio / Music</div>
+            <p class="el-hint">Short 60s audio loops automatically across the full 11-min video at 100% dialogue clarity.</p>
+            <select id="ready_bg_select" class="el-select" title="Optional background audio or voice to mix under original video audio">
+              <option value="">🔇 None — Keep Original Audio 100% Untouched</option>
+            </select>
+            <label class="el-btn el-btn-amber el-btn-full" style="cursor:pointer;">
+              📂 Upload Bg Audio / Voice from PC
+              <input type="file" id="ready_bg_file" accept="audio/*" style="display:none;" />
+            </label>
+            <div id="ready_bg_file_info" style="display:none;font-size:11px;color:#fde68a;font-weight:600;"></div>
+            <div class="el-slider-row">
+              <span>Bg Volume</span>
+              <input type="range" id="ready_bg_vol" min="0" max="200" value="40" />
+              <strong id="ready_bg_vol_lbl">40%</strong>
+            </div>
+          </div>
+
+          <div class="el-panel-block" style="border-bottom:none;">
+            <button type="button" class="el-btn el-btn-full" id="btn_export_ready_video" style="background:#10b981;color:#052e16;font-weight:700;">⬇ Add Logo (&amp; Bg) &amp; Export MP4</button>
+            <p class="el-hint" id="ready_serverless_note" style="display:none;color:#fca5a5;">Large 10+ min HD videos must be exported from your local Studio (<code>http://localhost:3400</code>).</p>
           </div>
         </div>
       </aside>
@@ -320,6 +365,6 @@
 
   <script src="/js/audioPlayer.js?v=9"></script>
   <script src="/js/previewCanvas.js?v=15"></script>
-  <script src="/js/app.js?v=28"></script>
+  <script src="/js/app.js?v=30"></script>
 </body>
 </html>

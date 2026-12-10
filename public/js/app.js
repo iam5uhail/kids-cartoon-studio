@@ -495,6 +495,7 @@
     const bgEl = document.getElementById('bg_lib_list');
     const charEl = document.getElementById('char_lib_list');
     renderBuiltinVoiceList();
+    renderReadyBgSelectOptions();
     if (!bgEl || !charEl) return;
 
     const renderList = (el, items, kind) => {
@@ -650,6 +651,56 @@
   let curSlotDur = 4.0;
   let fadeProgress = 1;
   let lastSceneIdxSeen = -1;
+
+  let readyVideoFile = null;
+  let readyVideoPreviewUrl = '';
+  let readyVideoDur = 0;
+  let readyBgFile = null;
+  let readyBgPreviewUrl = '';
+  let readyLogoRawFile = null;
+  let readyTabActive = false;
+  let readyVideoPlaying = false;
+
+  function renderReadyBgSelectOptions() {
+    const sel = document.getElementById('ready_bg_select');
+    if (!sel) return;
+    const prevVal = sel.value;
+    const bgLib = voiceLibrary?.background || [];
+    const opts = [
+      '<option value="">🔇 None — Keep Original Audio 100% Untouched</option>'
+    ];
+    if (readyBgFile) {
+      opts.push(`<option value="pc">📂 Uploaded Bg Audio: ${esc(readyBgFile.name)}</option>`);
+    }
+    bgLib.forEach((item) => {
+      opts.push(`<option value="lib:${esc(item.id)}">🎙️ Saved Bg: ${esc(item.name)}</option>`);
+    });
+    sel.innerHTML = opts.join('');
+    if (prevVal && [...sel.options].some((o) => o.value === prevVal)) {
+      sel.value = prevVal;
+    } else if (readyBgFile) {
+      sel.value = 'pc';
+    }
+  }
+
+  function showExportDoneCard(label, filename, downloadUrl) {
+    const box = document.getElementById('export_done');
+    if (!box) return;
+    box.style.display = 'block';
+    box.innerHTML = `
+      <strong>🎉 ${esc(label)} Created Successfully!</strong><br>
+      File: <code>${esc(filename)}</code><br>
+      <a href="${downloadUrl}" download="${esc(filename)}" style="display:inline-block;margin-top:8px;padding:8px 14px;background:#10b981;color:#052e16;border-radius:8px;text-decoration:none;font-weight:700;">
+        ⬇ Download ${esc(filename)}
+      </a>
+    `;
+    const a = document.createElement('a');
+    a.href = downloadUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
 
   let activeRec = null;
   let recKey = '';
@@ -1293,6 +1344,25 @@
       sceneTime = Math.max(0, (now - scenePlayStartPerf) / 1000);
     } else {
       sceneTime += dt;
+    }
+
+    if (readyTabActive && readyVideoPreviewUrl && !isSceneAnimating && !isPlaying) {
+      renderer.renderFrame({
+        imageUrl: readyVideoPreviewUrl,
+        anim: 'static',
+        animSpeed: 1.0,
+        effect: 'none',
+        transition: 'cut',
+        zoomMode: 'normal',
+        progress: 0,
+        crossfade: 1,
+        watermark: project?.watermark,
+        showTitle: false,
+        showSubtitles: false,
+        isClip: true
+      });
+      requestAnimationFrame(renderLoop);
+      return;
     }
 
     if (project && project.scenes?.length) {
@@ -2585,12 +2655,30 @@
     renderSceneCards();
   }
 
+  function stopReadyVideoPreview() {
+    readyVideoPlaying = false;
+    if (readyVideoPreviewUrl) {
+      const vidEl = renderer.getImage(readyVideoPreviewUrl);
+      if (vidEl && !vidEl.paused) {
+        try { vidEl.pause(); } catch (_) {}
+      }
+      if (vidEl) vidEl.muted = true;
+    }
+    const pBtn = document.getElementById('btn_ready_preview_play');
+    if (pBtn) {
+      pBtn.textContent = '▶ Play Preview (Original Voice + Looped Bg)';
+      pBtn.classList.remove('el-btn-danger');
+      pBtn.classList.add('el-btn-primary');
+    }
+  }
+
   function stopPlayback() {
     stopRequested = true;
     isPlaying = false;
     isSceneAnimating = false;
     scenePlayStartPerf = null;
     activeSceneTimeline = null;
+    stopReadyVideoPreview();
     audio.stopVoice();
     audio.stopMusic();
   }
@@ -2866,21 +2954,7 @@
         setProgress(true, st.message || 'Rendering...', st.pct || 10);
 
         if (st.status === 'done') {
-          const box = document.getElementById('export_done');
-          box.style.display = 'block';
-          box.innerHTML = `
-            <strong>🎉 ${esc(label)} Created Successfully!</strong><br>
-            File: <code>${esc(st.filename)}</code><br>
-            <a href="${st.downloadUrl}" download="${esc(st.filename)}" style="display:inline-block;margin-top:8px;padding:8px 14px;background:#10b981;color:#052e16;border-radius:8px;text-decoration:none;font-weight:700;">
-              ⬇ Download ${esc(st.filename)}
-            </a>
-          `;
-          const a = document.createElement('a');
-          a.href = st.downloadUrl;
-          a.download = st.filename;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
+          showExportDoneCard(label, st.filename, st.downloadUrl);
           toast(`${label} Complete!`);
           break;
         }
@@ -3126,6 +3200,7 @@
   document.getElementById('wm_logo_file').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    readyLogoRawFile = file;
     try {
       if (serverlessMode) {
         const bk = `logo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -3305,27 +3380,272 @@
   document.getElementById('btn_reset_all')?.addEventListener('click', startFreshNewStory);
   document.getElementById('btn_reset_all_bottom')?.addEventListener('click', startFreshNewStory);
 
-  // Sidebar Tabs + Narration Studio + ElevenLabs API Key Modal
+  // Sidebar Tabs + Narration Studio + Ready Video Logo/Bg Stamper
   const tabVoicesBtn = document.getElementById('tab_voices');
   const tabNarBtn = document.getElementById('tab_narration');
   const tabBgBtn = document.getElementById('tab_backgrounds');
+  const tabReadyBtn = document.getElementById('tab_ready_video');
   const panelVoices = document.getElementById('panel_voices');
   const panelNar = document.getElementById('panel_narration');
   const panelBg = document.getElementById('panel_backgrounds');
+  const panelReady = document.getElementById('panel_ready_video');
   const switchSidebarTab = (tab) => {
     const isV = tab === 'voices';
     const isN = tab === 'narration';
     const isB = tab === 'backgrounds';
+    const isR = tab === 'ready';
+    if (!isR && readyVideoPlaying) {
+      stopReadyVideoPreview();
+      audio.stopMusic();
+    }
+    readyTabActive = isR;
     tabVoicesBtn?.classList.toggle('active', isV);
     tabNarBtn?.classList.toggle('active', isN);
     tabBgBtn?.classList.toggle('active', isB);
+    tabReadyBtn?.classList.toggle('active', isR);
     panelVoices?.classList.toggle('active', isV);
     panelNar?.classList.toggle('active', isN);
     panelBg?.classList.toggle('active', isB);
+    panelReady?.classList.toggle('active', isR);
   };
   tabVoicesBtn?.addEventListener('click', () => switchSidebarTab('voices'));
   tabNarBtn?.addEventListener('click', () => switchSidebarTab('narration'));
   tabBgBtn?.addEventListener('click', () => switchSidebarTab('backgrounds'));
+  tabReadyBtn?.addEventListener('click', () => switchSidebarTab('ready'));
+
+  function resolveReadyPreviewBgUrl() {
+    const bgChoice = document.getElementById('ready_bg_select')?.value || '';
+    if (bgChoice === 'pc' && readyBgPreviewUrl) return readyBgPreviewUrl;
+    if (String(bgChoice).startsWith('lib:')) {
+      const item = (voiceLibrary?.background || []).find((x) => x.id === bgChoice.slice(4));
+      if (item?.url) return item.url;
+    }
+    return '';
+  }
+
+  async function toggleReadyVideoPreview() {
+    if (!readyVideoPreviewUrl) {
+      toast('Select your ready video first.');
+      return;
+    }
+    const vidEl = renderer.getImage(readyVideoPreviewUrl);
+    if (!vidEl) return;
+    if (readyVideoPlaying) {
+      stopReadyVideoPreview();
+      audio.stopMusic();
+      return;
+    }
+    stopPlayback();
+    await audio.ensureContext();
+    readyTabActive = true;
+    readyVideoPlaying = true;
+    vidEl.muted = false;
+    vidEl.volume = 1.0;
+    vidEl.loop = false;
+    const pBtn = document.getElementById('btn_ready_preview_play');
+    if (pBtn) {
+      pBtn.textContent = '⏹ Pause Preview';
+      pBtn.classList.remove('el-btn-primary');
+      pBtn.classList.add('el-btn-danger');
+    }
+    const bgUrl = resolveReadyPreviewBgUrl();
+    const bgVol = Math.max(0, Math.min(2.5, (Number(document.getElementById('ready_bg_vol')?.value ?? 40) / 100)));
+    if (bgUrl) audio.startMusic('custom-lib', bgUrl, bgVol);
+    try {
+      await vidEl.play();
+    } catch (err) {
+      stopReadyVideoPreview();
+      audio.stopMusic();
+      toast('Could not play video preview: ' + err.message);
+    }
+  }
+
+  document.getElementById('btn_ready_preview_play')?.addEventListener('click', toggleReadyVideoPreview);
+
+  document.getElementById('ready_video_file')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    stopReadyVideoPreview();
+    audio.stopMusic();
+    readyVideoFile = file;
+    if (readyVideoPreviewUrl) {
+      try { URL.revokeObjectURL(readyVideoPreviewUrl); } catch (_) {}
+    }
+    readyVideoPreviewUrl = URL.createObjectURL(file);
+    renderer.registerMediaType(readyVideoPreviewUrl, 'video');
+    const vidEl = renderer.getImage(readyVideoPreviewUrl);
+    const infoEl = document.getElementById('ready_video_info');
+    const seekWrap = document.getElementById('ready_seek_wrap');
+    const seekSlider = document.getElementById('ready_preview_seek');
+    const seekLbl = document.getElementById('ready_seek_lbl');
+    if (vidEl) {
+      vidEl.addEventListener('loadedmetadata', () => {
+        readyVideoDur = Number(vidEl.duration) || 0;
+        const mins = Math.floor(readyVideoDur / 60);
+        const secs = Math.floor(readyVideoDur % 60);
+        const resTxt = vidEl.videoWidth ? `${vidEl.videoWidth}×${vidEl.videoHeight}` : 'HD';
+        if (infoEl) {
+          infoEl.style.display = 'block';
+          infoEl.textContent = `📹 ${file.name} (${mins}:${String(secs).padStart(2, '0')} · ${resTxt})`;
+        }
+        if (seekWrap) seekWrap.style.display = 'flex';
+        const initT = Math.min(2.0, readyVideoDur * 0.05);
+        vidEl.currentTime = initT;
+        if (seekSlider) seekSlider.value = readyVideoDur > 0 ? Math.round((initT / readyVideoDur) * 1000) : 0;
+        if (seekLbl) seekLbl.textContent = `${Math.floor(initT / 60)}:${String(Math.floor(initT % 60)).padStart(2, '0')}`;
+      }, { once: true });
+      vidEl.addEventListener('timeupdate', () => {
+        if (!readyVideoDur) return;
+        const ct = vidEl.currentTime || 0;
+        if (seekSlider) seekSlider.value = Math.min(1000, Math.round((ct / readyVideoDur) * 1000));
+        if (seekLbl) seekLbl.textContent = `${Math.floor(ct / 60)}:${String(Math.floor(ct % 60)).padStart(2, '0')}`;
+      });
+      vidEl.addEventListener('ended', () => {
+        stopReadyVideoPreview();
+        audio.stopMusic();
+      });
+    }
+    switchSidebarTab('ready');
+    toast('Ready video loaded! Click ▶ Play Preview to hear original voice + looped bg audio.');
+  });
+
+  document.getElementById('ready_preview_seek')?.addEventListener('input', (e) => {
+    if (!readyVideoPreviewUrl || !readyVideoDur) return;
+    const ratio = Number(e.target.value) / 1000;
+    const t = Math.max(0, Math.min(readyVideoDur - 0.05, ratio * readyVideoDur));
+    const vidEl = renderer.getImage(readyVideoPreviewUrl);
+    if (vidEl) vidEl.currentTime = t;
+    const lbl = document.getElementById('ready_seek_lbl');
+    if (lbl) lbl.textContent = `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+  });
+
+  document.getElementById('ready_bg_file')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    readyBgFile = file;
+    if (readyBgPreviewUrl) {
+      try { URL.revokeObjectURL(readyBgPreviewUrl); } catch (_) {}
+    }
+    readyBgPreviewUrl = URL.createObjectURL(file);
+    const info = document.getElementById('ready_bg_file_info');
+    if (info) {
+      info.style.display = 'block';
+      info.textContent = `🎵 Selected Bg: ${file.name} (loops across full video)`;
+    }
+    renderReadyBgSelectOptions();
+    const sel = document.getElementById('ready_bg_select');
+    if (sel) sel.value = 'pc';
+    if (readyVideoPlaying) {
+      const bgVol = Math.max(0, Math.min(2.5, (Number(document.getElementById('ready_bg_vol')?.value ?? 40) / 100)));
+      audio.startMusic('custom-lib', readyBgPreviewUrl, bgVol);
+    }
+    toast(`Background audio "${file.name}" attached (will loop over entire video)!`);
+  });
+
+  document.getElementById('ready_bg_select')?.addEventListener('change', () => {
+    if (!readyVideoPlaying) return;
+    const bgUrl = resolveReadyPreviewBgUrl();
+    if (bgUrl) {
+      const bgVol = Math.max(0, Math.min(2.5, (Number(document.getElementById('ready_bg_vol')?.value ?? 40) / 100)));
+      audio.startMusic('custom-lib', bgUrl, bgVol);
+    } else {
+      audio.stopMusic();
+    }
+  });
+
+  document.getElementById('ready_bg_vol')?.addEventListener('input', (e) => {
+    const lbl = document.getElementById('ready_bg_vol_lbl');
+    if (lbl) lbl.textContent = e.target.value + '%';
+    if (readyVideoPlaying) {
+      audio.setSceneBgVolume(Math.max(0, Math.min(2.5, Number(e.target.value) / 100)));
+    }
+  });
+
+  document.getElementById('btn_export_ready_video')?.addEventListener('click', async () => {
+    if (serverlessMode) {
+      toast('Large 11-min video processing requires local Studio (http://localhost:3400).', 6000);
+      return;
+    }
+    if (!readyVideoFile) {
+      toast('Select your ready MP4/MOV video first.', 4000);
+      return;
+    }
+    const wm = project?.watermark || {};
+    const hasWm = Boolean(wm.logoUrl || readyLogoRawFile || String(wm.text || '').trim());
+    const bgChoice = document.getElementById('ready_bg_select')?.value || '';
+    const usePcBg = bgChoice === 'pc' && Boolean(readyBgFile);
+    let libBgUrl = '';
+    if (String(bgChoice).startsWith('lib:')) {
+      const item = (voiceLibrary?.background || []).find((x) => x.id === bgChoice.slice(4));
+      if (item?.url && !String(item.url).startsWith('blob:')) libBgUrl = item.url;
+    }
+    if (!hasWm && !usePcBg && !libBgUrl) {
+      toast('Upload your Logo (above) or pick a Background Audio first.', 4500);
+      return;
+    }
+
+    stopReadyVideoPreview();
+    audio.stopMusic();
+    const btn = document.getElementById('btn_export_ready_video');
+    if (btn) btn.disabled = true;
+    document.getElementById('export_done').style.display = 'none';
+    setProgress(true, 'Uploading ready video...', 2);
+
+    try {
+      const fd = new FormData();
+      fd.append('video', readyVideoFile, readyVideoFile.name);
+      if (usePcBg) fd.append('bgAudio', readyBgFile, readyBgFile.name);
+      else if (libBgUrl) fd.append('bgAudioUrl', libBgUrl);
+      fd.append('bgVolume', String((Number(document.getElementById('ready_bg_vol')?.value ?? 40) / 100)));
+      fd.append('watermark', JSON.stringify(wm));
+      if (readyLogoRawFile && String(wm.logoUrl || '').startsWith('blob:')) {
+        fd.append('logo', readyLogoRawFile, readyLogoRawFile.name || 'logo.png');
+      }
+
+      const startResp = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/stamp-ready-video');
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable) {
+            const p = Math.min(25, Math.max(2, Math.round((ev.loaded / ev.total) * 25)));
+            setProgress(true, `Sending ready video (${Math.round((ev.loaded / ev.total) * 100)}%)...`, p);
+          }
+        };
+        xhr.onload = () => {
+          try {
+            const d = JSON.parse(xhr.responseText || '{}');
+            if (xhr.status >= 400 || !d.success) reject(new Error(d.message || 'Upload failed'));
+            else resolve(d);
+          } catch (err) {
+            reject(err);
+          }
+        };
+        xhr.onerror = () => reject(new Error('Network upload error'));
+        xhr.send(fd);
+      });
+
+      while (true) {
+        await new Promise((r) => setTimeout(r, 900));
+        const stResp = await fetch(`/api/render-status/${startResp.jobId}`);
+        const st = await stResp.json();
+        if (!st.success) throw new Error(st.message || 'Lost stamp job status');
+        setProgress(true, st.message || 'Stamping video...', Math.max(25, st.pct || 25));
+        if (st.status === 'done') {
+          showExportDoneCard('Ready Video (Logo Added)', st.filename, st.downloadUrl);
+          toast('Done! All original audio, speed & animations stayed intact.');
+          break;
+        }
+        if (st.status === 'error') {
+          throw new Error(st.error || st.message || 'Stamp failed');
+        }
+      }
+    } catch (err) {
+      toast('Ready video stamp failed: ' + err.message, 6000);
+      setProgress(false);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
 
   function ensureNarrationSlicesCount() {
     if (!project) return [];
@@ -3793,7 +4113,13 @@
     }
   });
 
-  document.getElementById('btn_play_scene').addEventListener('click', () => playRange(selectedSceneIdx, selectedSceneIdx));
+  document.getElementById('btn_play_scene').addEventListener('click', () => {
+    if (readyTabActive && readyVideoPreviewUrl) {
+      toggleReadyVideoPreview();
+      return;
+    }
+    playRange(selectedSceneIdx, selectedSceneIdx);
+  });
   document.getElementById('btn_play_all').addEventListener('click', () => playRange(0, project.scenes.length - 1));
   document.getElementById('btn_stop').addEventListener('click', () => { stopPlayback(); setProgress(false); });
   document.getElementById('btn_export_scene_mp4')?.addEventListener('click', (e) => exportSingleSceneMp4(selectedSceneIdx, e.currentTarget));
@@ -3870,6 +4196,8 @@
         libStyleSel.innerHTML = micStyles.map((s) => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join('');
       }
       serverlessMode = Boolean(d.serverlessMode);
+      const readyNoteEl = document.getElementById('ready_serverless_note');
+      if (readyNoteEl) readyNoteEl.style.display = serverlessMode ? 'block' : 'none';
       loadVoiceLibraryFromStorage();
       let restored = null;
       try { restored = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch (_) {}
